@@ -82,9 +82,7 @@ export function createUATestRunner({ store, fetchImpl = globalThis.fetch, readAu
     let parsed
     try { parsed = JSON.parse(body) } catch { throw error('测试正文必须是有效的 JSON 对象') }
     validateTestSample(parsed, plan)
-    let url = plan.url
-    if (protocol === 'gemini' && raw.stream) url += '?alt=sse'
-    const prepared = await prepareUpstream({ snapshot, connection: safeConnection, input: url,
+    const prepared = await prepareUpstream({ snapshot, connection: safeConnection, input: plan.url,
       init: { method: 'POST', headers: { 'content-type': 'application/json', ...(raw.request?.headers ?? {}) }, body, signal: combined },
       context: { model, sessionID: 'ua-pro-test-session', requestId: 'ua-pro-test-request' }, readAuth,
       template: plan.template, protocol, operation, model })
@@ -126,8 +124,27 @@ export function createUATestRunner({ store, fetchImpl = globalThis.fetch, readAu
       const type = response.headers.get('content-type') ?? ''
       if (raw.stream) {
         const data = text.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).filter(value => value && value !== '[DONE]')
-        report.protocolValid = type.includes('text/event-stream') && data.length > 0 && data.every(value => { try { const event = JSON.parse(value); return !event.error && event.type !== 'error' && event.type !== 'response.failed' } catch { return false } })
-        const last = data.map(value => { try { return JSON.parse(value) } catch { return {} } }).reverse().find(value => value.usage || value.usageMetadata || value.response?.usage || value.message?.usage)
+        const parsed = data.map(value => { try { return JSON.parse(value) } catch { return null } })
+        if (protocol === 'gemini') {
+          let candidateSeen = false
+          let contentSeen = false
+          let terminalSeen = false
+          const valid = type.includes('text/event-stream') && parsed.length > 0 && parsed.every(event => {
+            if (!event || event.error || event.type === 'error' || event.type === 'response.failed') return false
+            if (Array.isArray(event.candidates)) {
+              if (event.candidates.length > 0) candidateSeen = true
+              for (const candidate of event.candidates) {
+                if (Array.isArray(candidate?.content?.parts) && candidate.content.parts.length > 0) contentSeen = true
+                if (typeof candidate?.finishReason === 'string' && candidate.finishReason.trim()) terminalSeen = true
+              }
+            } else if (!event.usageMetadata) return false
+            return true
+          })
+          report.protocolValid = Boolean(valid && candidateSeen && contentSeen && terminalSeen)
+        } else {
+          report.protocolValid = type.includes('text/event-stream') && data.length > 0 && parsed.every(event => event && !event.error && event.type !== 'error' && event.type !== 'response.failed')
+        }
+        const last = parsed.reverse().find(value => value?.usage || value?.usageMetadata || value?.response?.usage || value?.message?.usage)
         if (last) report.usage = last.usage ?? last.usageMetadata ?? last.response?.usage ?? last.message?.usage
       } else {
         try {

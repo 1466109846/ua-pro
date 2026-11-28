@@ -59,8 +59,8 @@ export async function prepareUpstream({ snapshot, connection, input, init = {}, 
   const protocol = forcedProtocol ?? detected.protocol
   const operation = forcedOperation ?? detected.operation
   if (detected.protocol !== protocol || detected.operation !== operation) throw err('请求协议与选定测试协议不匹配')
-  const model = chosenModel || context.model || bodyModel(init) || detected.model || ''
-  const target = new URL(operationURL(connection, protocol, operation, model || detected.model || ''))
+  const model = chosenModel || detected.model || bodyModel(init) || context.model || ''
+  const target = new URL(operationURL(connection, protocol, operation, model))
   target.search = incoming.search
   if (protocol === 'gemini') target.searchParams.delete('key')
   const selected = template !== undefined ? template : templateRef ? snapshot.templates.find(item => item.id === templateRef.id && item.revision === templateRef.revision) : resolveTemplate(snapshot, connection, protocol, model)
@@ -162,33 +162,45 @@ function modelNetworkError(cause) {
 }
 
 async function fetchModelList(query, fetchImpl, signal) {
-  let response
-  try { response = await fetchImpl(query.url, { method: 'GET', headers: query.headers, signal, redirect: 'manual' }) }
-  catch (error) { signal.throwIfAborted(); throw modelNetworkError(error) }
-  if (!response.ok) {
-    void response.body?.cancel().catch(() => {})
-    const error = Object.assign(err(`模型列表返回 HTTP ${response.status}`, response.status), { code: 'upstream-http', catalogFallback: response.status >= 500 })
-    if (response.status === 401) error.signIn = 'expired'
-    throw error
-  }
-  let text
-  try { text = await boundedResponse(response, { signal }) }
-  catch (error) { signal.throwIfAborted(); if (error.status) throw error; throw modelNetworkError(error) }
-  let data
-  try { data = JSON.parse(text) } catch { throw Object.assign(err('模型列表不是有效的 JSON'), { code: 'invalid-model-response' }) }
-  const list = query.protocol === 'gemini' && Array.isArray(data?.models)
-    ? data.models.map(item => ({ id: typeof item?.name === 'string' ? item.name.replace(/^models\//, '') : '', display_name: item?.displayName, limit: { context: item?.inputTokenLimit, output: item?.outputTokenLimit } }))
-    : data?.data
-  if (!Array.isArray(list)) throw Object.assign(err('模型列表格式无效'), { code: 'invalid-model-response' })
   const models = new Map()
+  const seenTokens = new Set()
+  let pageToken = ''
   const safeText = (value, limit = 512) => typeof value === 'string' && value.trim() && value.trim().length <= limit && !/[\x00-\x1f\x7f-\x9f]/.test(value) && !query.secrets.some(secret => value.includes(secret))
-  for (const item of list) {
-    if (!safeText(item?.id, 256)) continue
-    const id = item.id.trim()
-    if (models.has(id)) continue
-    const name = item.display_name ?? item.name
-    models.set(id, { id, name: safeText(name) ? name.trim() : id, ...(item.limit && typeof item.limit === 'object' ? { limit: item.limit } : {}) })
-    if (models.size > 2048) throw Object.assign(err('模型列表超过 2048 个，请使用手填模型缩小范围'), { code: 'invalid-model-response' })
+  for (let page = 0; page < 129; page++) {
+    signal.throwIfAborted()
+    const pageURL = new URL(query.url)
+    if (pageToken) pageURL.searchParams.set('pageToken', pageToken)
+    let response
+    try { response = await fetchImpl(pageURL.href, { method: 'GET', headers: query.headers, signal, redirect: 'manual' }) }
+    catch (error) { signal.throwIfAborted(); throw modelNetworkError(error) }
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {})
+      const error = Object.assign(err(`模型列表返回 HTTP ${response.status}`, response.status), { code: 'upstream-http', catalogFallback: response.status >= 500 })
+      if (response.status === 401) error.signIn = 'expired'
+      throw error
+    }
+    let text
+    try { text = await boundedResponse(response, { signal }) }
+    catch (error) { signal.throwIfAborted(); if (error.status) throw error; throw modelNetworkError(error) }
+    let data
+    try { data = JSON.parse(text) } catch { throw Object.assign(err('模型列表不是有效的 JSON'), { code: 'invalid-model-response' }) }
+    const list = query.protocol === 'gemini' && Array.isArray(data?.models)
+      ? data.models.map(item => ({ id: typeof item?.name === 'string' ? item.name.replace(/^models\//, '') : '', display_name: item?.displayName, limit: { context: item?.inputTokenLimit, output: item?.outputTokenLimit } }))
+      : data?.data
+    if (!Array.isArray(list)) throw Object.assign(err('模型列表格式无效'), { code: 'invalid-model-response' })
+    for (const item of list) {
+      if (!safeText(item?.id, 256)) continue
+      const id = item.id.trim()
+      if (models.has(id)) continue
+      const name = item.display_name ?? item.name
+      models.set(id, { id, name: safeText(name) ? name.trim() : id, ...(item.limit && typeof item.limit === 'object' ? { limit: item.limit } : {}) })
+      if (models.size > 2048) throw Object.assign(err('模型列表超过 2048 个，请使用手填模型缩小范围'), { code: 'invalid-model-response' })
+    }
+    const next = query.protocol === 'gemini' ? data?.nextPageToken : undefined
+    if (!next) break
+    if (!safeText(next, 4096) || seenTokens.has(next)) throw Object.assign(err('模型列表分页游标无效'), { code: 'invalid-model-response' })
+    seenTokens.add(next)
+    pageToken = next
   }
   return [...models.values()]
 }

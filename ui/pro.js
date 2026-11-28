@@ -193,6 +193,12 @@ export function testModelOptions(connection, catalog) {
 export function selectTestModel(models, current = '') {
   return models.some(model => model.id === current) ? current : models[0]?.id ?? ''
 }
+export function connectionForModelQuery(connection) {
+  const safe = clone(connection)
+  delete safe.secrets
+  if (safe.auth && typeof safe.auth === 'object') safe.auth = { ...safe.auth, key: '', value: '' }
+  return safe
+}
 export function connectionHostView(state = {}, connection = {}) {
   const provider = connection.independent && connection.siteId ? `ua-pro-${connection.siteId.toLowerCase()}` : 'ua-pro'
   const host = state.runtime?.connections?.find(item => item.connectionId === connection.id)
@@ -276,6 +282,25 @@ export function testModelProtocol(connection, model, fallback = 'anthropic') {
   if (!connection) return fallback
   try { return protocolForModel(connection, model) } catch { return fallback }
 }
+export function testOperationSelection(protocol, operation, stream) {
+  if (['count_tokens', 'countTokens'].includes(operation)) return { operation, stream: false }
+  return { operation: protocol === 'gemini' ? stream ? 'streamGenerateContent' : 'generateContent' : operation, stream }
+}
+export function testConnectionLabel(connection = {}) {
+  const auth = connection.auth
+  return `${connection.name || '未命名连接'}（${connection.id || '未保存'}） · ${auth?.source === 'host' ? `宿主账号 ${auth.provider}/${auth.account}` : '此连接已保存的模型凭据'}`
+}
+export function testRouteNeedsSave(binding, productionProtocol, plan) {
+  if (!plan) return false
+  if (productionProtocol !== plan.protocol) return true
+  if (binding?.mode === 'template') return binding.id !== plan.templateId || binding.revision !== plan.revision
+  if (binding?.mode === 'passthrough') return Boolean(plan.templateId)
+  if (binding?.mode === 'auto') {
+    const resolved = binding.resolvedVersions?.[plan.protocol]
+    return resolved ? resolved.id !== plan.templateId || resolved.revision !== plan.revision : Boolean(plan.templateId)
+  }
+  return Boolean(plan.templateId)
+}
 export function sampleBody(protocol, model, stream) {
   return createTestSample(protocol, model, stream)
 }
@@ -338,7 +363,7 @@ async function mount() {
   let modelQuery = null, modelQueryReady = false, modelResultShown = false
   let testModelQuery = null, testModels = [], testCatalog = null, testConnectionID = '', testConnectionRevision, testModelManual = false, testSampleBaseline = '', testProtocolExplicit = false
   let testSelectionInitialized = false
-  const queriedTestConnections = new Set()
+  let testConfirmationPending = false
   let testPlan = null, testPlanError = '', lastTestIdentity = '', testResultRunning = false, dirtyTestSample = false, testHeadersBaseline = '{}'
   const text = (id, value) => { if ($(id).textContent !== String(value)) $(id).textContent = String(value) }
   const node = (tag, content, className) => { const item = document.createElement(tag); if (content !== undefined) item.textContent = content; if (className) item.className = className; return item }
@@ -562,7 +587,7 @@ async function mount() {
     options($('test-template'), entries)
     options($('conn-binding'), [['auto', '自动：按协议选择'], ['passthrough', '普通转发'], ...groups.map(items => [keyOf(items[0]), formatTemplateLabel(items[0])])])
     renderRevisions('binding'); renderRevisions('test')
-    syncTestConnection({ autoFetch: view === 'tests' })
+    syncTestConnection()
   }
   function renderRevisions(prefix, revision) {
     const id = $(`${prefix}-template`).value
@@ -1074,8 +1099,8 @@ async function mount() {
     text('test-production-route', productionProtocol ? `已保存的生产上游：${productionProtocol}。${testPlan?.protocol !== productionProtocol ? `本次测试为 ${testPlan?.protocol ?? '待选择'}，尚未保存到生产路由。` : '本次协议与生产路由一致。'}` : '')
     text('test-model-reference', gatewayModelReference(connection, model))
     const productionBinding = connection?.modelBindings?.[model] ?? connection?.binding
-    const templateDiffers = productionBinding?.mode === 'template' && testPlan && (productionBinding.id !== testPlan.templateId || productionBinding.revision !== testPlan.revision)
-    $('test-route-save').hidden = !connection || !testPlan || Boolean(testPlanError) || $('test-kind').value === 'check' || Boolean($('test-api-path').value.trim()) || (!templateDiffers && productionProtocol === testPlan.protocol) || $('test-template-source').value === 'draft'
+    const routeDiffers = testRouteNeedsSave(productionBinding, productionProtocol, testPlan)
+    $('test-route-save').hidden = !connection || !testPlan || Boolean(testPlanError) || $('test-kind').value === 'check' || Boolean($('test-api-path').value.trim()) || !routeDiffers || $('test-template-source').value === 'draft'
     $('test-route-save').disabled = loading || Boolean(pending)
     $('test-plan').dataset.valid = String(!testPlanError)
     markTestResult()
@@ -1094,8 +1119,9 @@ async function mount() {
     if (followProtocol && !testProtocolExplicit && model) $('test-protocol').value = testModelProtocol(selectedTestConnection(), model, $('test-protocol').value)
     const protocol = $('test-protocol').value
     options($('test-operation'), OPERATIONS[protocol].map(value => [value,value]))
-    if (['count_tokens','countTokens'].includes($('test-operation').value)) $('test-stream').checked=false
-    else if (protocol === 'gemini' && $('test-stream').checked) $('test-operation').value = 'streamGenerateContent'
+    const selection = testOperationSelection(protocol, $('test-operation').value, $('test-stream').checked)
+    $('test-operation').value = selection.operation
+    $('test-stream').checked = selection.stream
     if (!$('test-body').value || $('test-body').value === testSampleBaseline) resetSample()
     else {
       dirtyTestSample = true
@@ -1112,7 +1138,7 @@ async function mount() {
     text('test-model-status', message ?? (testModels.length ? testCatalog?.cached ? `已载入 ${testModels.length} 个可选模型 · ${CATALOG_SOURCES[testCatalog.source] ?? '已发现目录'}；可刷新列表，不代表生成已验证。` : saved ? `已载入 ${testModels.length} 个模型，优先使用连接中已保存的模型。` : `已获取 ${testModels.length} 个可选模型；请确认后再发送测试。` : selectedTestConnection() ? '此连接暂无模型。可点击“刷新模型”，或使用高级选项明确输入模型 ID；离线预览不会自动联网。' : '请选择连接；仅离线预览也可手动输入模型 ID。'))
     syncTestModel()
   }
-  function syncTestConnection({ autoFetch = false, reset = false } = {}) {
+  function syncTestConnection({ reset = false } = {}) {
     const selected = selectedTestConnection()
     const changed = testConnectionID !== (selected?.id ?? '') || testConnectionRevision !== selected?.revision
     if (changed || reset) {
@@ -1136,20 +1162,19 @@ async function mount() {
     }
     testModels = testModelOptions(selected, testCatalog)
     renderTestModels()
-    if (autoFetch && $('test-kind').value === 'infer' && selected && !testModels.length && !queriedTestConnections.has(selected.id) && !testModelQuery && !loading && !pending) void fetchTestModels()
   }
   async function fetchTestModels() {
     const selected = selectedTestConnection()
-    if (!selected || loading || pending || testModelQuery) return
+    if (!selected || selected.enabled === false || loading || pending || testModelQuery || testConfirmationPending) return
+    if (!window.confirm(`仅获取以下已保存连接的模型列表，不发送生成请求。\n${testConnectionLabel(selected)}\n${selected.baseURL}\n确认继续吗？`)) return
     const query = { controller: new AbortController(), id: selected.id, revision: selected.revision }
     testModelQuery = query
-    queriedTestConnections.add(selected.id)
     text('test-model-status', '正在读取此连接的模型列表…仅获取目录，不发送生成请求。')
     $('test-model-cancel').hidden = false
     updateTestControls()
     try {
       const response = await fetch('./api/pro/connections/models', { method: 'POST', headers: { 'content-type': 'application/json' }, signal: query.controller.signal,
-        body: JSON.stringify({ connection: selected, expectedRevision: selected.revision, confirmNetwork: true, operationId: crypto.randomUUID() }) })
+        body: JSON.stringify({ connection: connectionForModelQuery(selected), expectedRevision: selected.revision, confirmNetwork: true, operationId: crypto.randomUUID() }) })
       const result = await response.json()
       if (testModelQuery !== query || selectedTestConnection()?.id !== query.id || selectedTestConnection()?.revision !== query.revision) return
       if (!response.ok) throw new Error(result.error || '模型列表读取失败')
@@ -1168,7 +1193,9 @@ async function mount() {
   function resetSample() {
     const protocol = $('test-protocol').value
     options($('test-operation'), OPERATIONS[protocol].map(value => [value,value]))
-    if (protocol === 'gemini' && $('test-stream').checked) $('test-operation').value = 'streamGenerateContent'
+    const selection = testOperationSelection(protocol, $('test-operation').value, $('test-stream').checked)
+    $('test-operation').value = selection.operation
+    $('test-stream').checked = selection.stream
     const model = currentTestModel()
     const body = model ? createTestSample(protocol, model, $('test-stream').checked, $('test-operation').value) : null
     $('test-body').value = body ? JSON.stringify(body, null, 2) : ''
@@ -1187,9 +1214,16 @@ async function mount() {
     updateTestControls()
   }
   function openTest(connectionId = '', draft = null) {
-    if (connectionId) $('test-connection').value = connectionId
-    $('test-template-source').value = draft ? 'draft' : 'auto'
-    $('test-kind').value = 'preview'
+    if (connectionId) {
+      if (!state.connections.some(item => item.id === connectionId && item.enabled !== false)) { showError('连接不存在或已停用，请重新读取后选择要测试的连接。'); return }
+      if (!allowLeave()) return
+      $('test-connection').value = connectionId
+      testSelectionInitialized = true
+      dirtyConnection = false
+      $('conn-key').value = ''; $('conn-value').value = ''
+    }
+    $('test-template-source').value = draft ? 'draft' : connectionId ? 'binding' : 'auto'
+    $('test-kind').value = connectionId ? 'infer' : 'preview'
     syncTestConnection({ reset: Boolean(connectionId) })
     if (draft) { testProtocolExplicit = true; $('test-protocol').value = draft.protocols[0]; syncTestModel({ followProtocol: false }) }
     testFields()
@@ -1223,6 +1257,8 @@ async function mount() {
     if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }) }
   }
   async function executeTest() {
+    if (loading || pending || testConfirmationPending) return
+    testConfirmationPending = true
     let payload
     try {
       const kind = $('test-kind').value
@@ -1246,10 +1282,12 @@ async function mount() {
       if (kind !== 'preview') {
         if (!payload.connectionId) throw new Error('请选择要直测的连接')
         text('test-confirm-text', kind === 'infer' ? '此操作将发送一次简短模型请求，可能产生费用；不自动重试或切换连接。测试选项不会改变保存的绑定。' : '此操作只读取模型列表，不发送生成请求。')
-        $('test-confirm-detail').replaceChildren(node('p', selectedTestConnection()?.name ?? ''), node('p', `${testPlan.method} ${testPlan.url}`, 'test-plan-url'), node('p', `模型：${kind === 'check' ? '目录检查' : testPlan.model} · 协议：${testPlan.protocol}`), node('p', testPlan.templateId ? `模板：${testTemplateLabel(testPlan, state.templates)}` : '模板：普通转发'), node('p', testPlan.resolution?.message ?? '', 'hint'))
+        $('test-confirm-detail').replaceChildren(node('p', testConnectionLabel(selectedTestConnection())), node('p', `${testPlan.method} ${testPlan.url}`, 'test-plan-url'), node('p', `模型：${kind === 'check' ? '目录检查' : testPlan.model} · 协议：${testPlan.protocol}`), node('p', testPlan.templateId ? `模板：${testTemplateLabel(testPlan, state.templates)}` : '模板：普通转发'), node('p', testPlan.resolution?.message ?? '', 'hint'))
+        $('test-confirm').returnValue = ''
         $('test-confirm').showModal()
         const choice = await new Promise(resolve => $('test-confirm').addEventListener('close', () => resolve($('test-confirm').returnValue), { once: true }))
         if (choice !== 'confirm') return
+        if (identity !== testFormIdentity() || payload.expectedGeneration !== state.generation || payload.expectedConnectionRevision !== selectedTestConnection()?.revision) throw new Error('本次连接或测试选项已改变，请重新核对并确认发送。')
         payload.confirmNetwork = true
       }
       text('test-error', '')
@@ -1264,6 +1302,7 @@ async function mount() {
       })
       if (!pending && testResultRunning) { testResultRunning = false; $('test-result').replaceChildren(node('h2', '本次测试未发送或准备失败'), node('p', '请查看配置提示。此处不是之前的请求结果。', 'hint')) }
     } catch (cause) { text('test-error',cause.message); $('test-error').focus?.(); markTestResult() }
+    finally { testConfirmationPending = false }
   }
 
   for (const link of document.querySelectorAll('[data-view-link]')) link.addEventListener('click', event => { event.preventDefault(); navigate(link.dataset.viewLink) })
