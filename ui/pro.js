@@ -204,8 +204,8 @@ export function connectionHostView(state = {}, connection = {}) {
   const host = state.runtime?.connections?.find(item => item.connectionId === connection.id)
   if (connection.enabled === false) return { label: '连接已停用', detail: `${provider} · 此连接不参与模型请求` }
   if (state.runtime?.mode !== 'host') return { label: '仅本地保存，未同步到宿主', detail: `在 Magpie 打开 UA PRO 管理并同步后，连接位于 ${provider} 的账号列表` }
-  if (host?.status === 'registered') return { label: '已注册到宿主', detail: `Magpie 供应商 ${host.provider || provider} · 账号 ${connection.name || host.account}；请刷新宿主模型列表` }
-  if (host?.status === 'reload-required') return { label: '需重载插件', detail: `新增供应商 ${host.provider || provider} 尚未载入，请在 Magpie 重载 UA PRO` }
+  if (host?.status === 'registered') return { label: '已注册到宿主', detail: `Magpie 供应商 ${host.provider || provider} · 账号 ${connection.name || host.account}；无需重启插件` }
+  if (host?.status === 'reload-required') return { label: '独立供应商未载入', detail: `供应商 ${host.provider || provider} 尚未载入。${host.message || '当前会话无法热同步；连接与密钥已保留。'}` }
   if (host?.status === 'signed-out') return { label: '宿主账号已移除', detail: `本地连接和模板保留；点击“同步到宿主”重新启用 ${host.provider || provider}，原生账号需重新登录` }
   if (host?.status === 'legacy') return { label: '旧站点账号待恢复', detail: host.message || `请在概览核对并恢复到 ${provider}` }
   return { label: host?.status === 'conflict' ? '账号冲突，未覆盖' : '尚未同步到宿主', detail: host?.message || `点击“同步到宿主”注册到 ${provider} 的账号列表` }
@@ -269,8 +269,8 @@ export function hostAccountSummary(state = {}) {
 }
 export function connectionSaveMessage(result = {}) {
   if (result.message) return result.message
-  if (result.registration === 'registered') return `连接已保存并注册到宿主 ${result.host?.provider || 'UA PRO'}；在供应商的账号列表中查看并刷新模型`
-  if (result.registration === 'pending-reload') return '连接已保存，宿主尚未确认；请同步到宿主或重载 UA PRO 插件'
+  if (result.registration === 'registered') return `连接已保存并注册到宿主 ${result.host?.provider || 'UA PRO'}；无需重启插件`
+  if (result.registration === 'pending-reload') return '连接已保存，宿主尚未确认；请使用“同步到宿主”重试'
   return '连接已保存到本地；测试成功不代表已同步，请在 Magpie 打开 UA PRO 管理并同步到宿主'
 }
 

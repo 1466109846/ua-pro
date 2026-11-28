@@ -107,9 +107,9 @@ export function createUAService({ store, legacyStore, accountManager, readAuth, 
           try {
             const host = await onConnectionSaved(result.connection)
             if (host?.status === 'reload-required') return { ...result, registration: 'pending-reload', activation: 'pending-reload', host, message: host.message }
-            if (host && host.status !== 'registered') return { ...result, registration: 'pending-reload', activation: 'pending-reload', host, message: host.message || '连接已保存，宿主账号尚未确认，请同步或重载后核对' }
+            if (host && host.status !== 'registered') return { ...result, registration: 'pending-reload', activation: 'pending-reload', host, message: host.message || '连接已保存，宿主账号尚未确认，请使用“同步到宿主”重试' }
             return { ...result, registration: 'registered', activation: 'pending-runtime-observation', ...(host ? { host } : {}) }
-          } catch { return { ...result, registration: 'pending-reload', activation: 'pending-reload', message: '连接已保存，宿主注册未确认，请重载插件后核对' } }
+          } catch { return { ...result, registration: 'pending-reload', activation: 'pending-reload', message: '连接已保存，宿主注册未确认，请使用“同步到宿主”重试' } }
         }
         return { ...result, registration: 'pending-host-load', activation: 'pending-runtime-observation' }
       }

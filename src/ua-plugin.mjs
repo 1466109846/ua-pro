@@ -23,8 +23,7 @@ const PREFIX = 'ua-pro:connection:'
 const observed = new Map()
 const stores = new Map()
 const modelRoutes = new Map()
-const loadedProviders = new Map()
-const providerLifecycles = new Map()
+const hosts = new Map()
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 20)
 const authFingerprint = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 function sharedStore(path) {
@@ -55,6 +54,12 @@ function presentProviders(directory) {
 }
 function safeModel(model) { return typeof model === 'string' && model && !/[\x00-\x1f\x7f]/.test(model) }
 
+function hostFor(input, path) {
+  const scope = JSON.stringify([input.directory ?? '', path])
+  if (!hosts.has(scope)) hosts.set(scope, { slots: new Map(), providers: new Map() })
+  return hosts.get(scope)
+}
+
 export async function createUAPlugin(input = {}, options = {}, dependencies = {}, siteId = '') {
   const allowed = ['uaFile', 'profileFile', 'accountBindings', 'baseURL', 'userAgent', 'headers', 'models', 'parameters', 'searches']
   if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some(key => !allowed.includes(key))) throw new Error('UA PRO 插件选项无效')
@@ -65,7 +70,13 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
   const hostAuthRemove = input.client?.auth?.remove ? AsyncResource.bind(input.client.auth.remove.bind(input.client.auth)) : null
   await store.initialize()
   const id = siteId ? `ua-pro-${siteId.toLowerCase()}` : 'ua-pro'
-  let providerActive = true, declaredConfig
+  const host = hostFor(input, store.path)
+  let providerActive = !siteId || !input.magpie, declaredConfig, declared = {}
+  const attachConfig = config => {
+    declaredConfig = config
+    config.provider ??= {}
+    declared = config.provider[id] ?? { name: siteId ? `UA PRO · ${siteId}` : 'UA PRO', npm: '@ai-sdk/openai-compatible', models: {} }
+  }
   const knownProviders = new Set([id, 'ua-pro'])
   const refreshIdentity = snapshot => {
     for (const connection of snapshot.connections) knownProviders.add(providerOf(connection))
@@ -78,14 +89,34 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
     if (!providerActive && declaredConfig?.provider) delete declaredConfig.provider[id]
     else if (providerActive && declaredConfig?.provider && !declaredConfig.provider[id]) declaredConfig.provider[id] = declared
   }
-  if (!providerLifecycles.has(store.path)) providerLifecycles.set(store.path, new Map())
-  providerLifecycles.get(store.path).set(id, { updatePresence, map: (...args) => getNativeConnection(...args) })
   const refreshProviders = async () => {
     const snapshot = await store.snapshot(), all = await auths()
-    for (const lifecycle of providerLifecycles.get(store.path)?.values() ?? []) lifecycle.updatePresence(snapshot, all)
+    for (const lifecycle of host.providers.values()) lifecycle.updatePresence(snapshot, all)
+    const configured = new Set(snapshot.connections.filter(item => item.independent).map(providerOf))
+    for (const slot of host.slots.values()) {
+      if (!slot.hooks || configured.has(slot.provider)) continue
+      host.providers.delete(slot.provider)
+      slot.provider = slot.hooks = slot.loading = undefined
+    }
   }
-  if (!loadedProviders.has(store.path)) loadedProviders.set(store.path, new Set())
-  loadedProviders.get(store.path).add(id)
+  const mountSite = async (connection, provider) => {
+    if (!input.magpie || !connection.independent) return
+    const slots = [...host.slots.values()]
+    const matching = slots.find(slot => slot.provider === provider)
+    if (matching) return matching.loading
+    if (host.providers.has(provider)) return
+    const slot = slots.find(slot => !slot.provider && slot.config)
+    if (!slot) return
+    slot.provider = provider
+    slot.loading = createUAPlugin(input, options, { ...dependencies, uaStore: store }, connection.siteId).then(hooks => {
+      host.providers.get(provider).attachConfig(slot.config)
+      slot.hooks = hooks
+    }, error => {
+      slot.provider = slot.loading = undefined
+      throw error
+    })
+    return slot.loading
+  }
   const legacyStore = dependencies.legacyStore ?? createProfileStore(resolveProfilePath({ configPath: options.profileFile ?? (input.directory ? join(dirname(path), 'profile.json') : undefined) }))
   const accountManager = dependencies.accountManager ?? createAccountManager({ path: join(dirname(path), 'accounts.json') })
   if (input.magpie && !siteId) (dependencies.startScheduler ?? ensureCheckinScheduler)({ accountManager, stateDirectory: join(dirname(path), 'schedule-claims'), onError: () => {} })
@@ -121,7 +152,7 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
     const saved = all[account]
     if (saved && (saved.type !== 'api' || saved.key !== PREFIX + connection.id || saved.metadata?.uaConnectionId && saved.metadata.uaConnectionId !== connection.id)) return { ...base, status: 'conflict', message: '目标宿主账号已被其他凭据占用，未覆盖' }
     if (!saved && receipt?.state === 'registered') return { ...base, status: 'signed-out', message: `宿主账号已移除；本地连接保留，点击“同步到宿主”可重新启用 ${provider}` }
-    if (!loadedProviders.get(store.path)?.has(provider)) return { ...base, status: 'reload-required', message: '新增独立站点需要在 Magpie 重载此插件后载入' }
+    if (!host.providers.has(provider)) return { ...base, status: 'reload-required', message: '当前管理会话没有可用的独立供应商槽位；连接和密钥已保留' }
     return { ...base, status: saved ? 'registered' : 'unregistered' }
   }
   const register = async (connection, { syncBinding = false, explicit = false } = {}) => {
@@ -135,6 +166,9 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
     const aliases = Object.entries(all).filter(([slot, auth]) => owns(current.provider, slot) && slotProvider(slot) !== current.provider && auth.type === 'api' && auth.key === PREFIX + connection.id && (!auth.metadata?.uaConnectionId || auth.metadata.uaConnectionId === connection.id))
     if (!explicit && current.status !== 'registered' && receipt?.state !== 'pending' && !aliases.length) return current
     if (!hostAuthSet) return { ...current, status: 'host-unavailable', message: '请从 Magpie 打开管理页后同步连接' }
+    const wasLoaded = host.providers.has(current.provider)
+    await mountSite(connection, current.provider)
+    const mounted = !wasLoaded && host.providers.has(current.provider)
     if (aliases.length) {
       if (!hostAuthRemove) throw new Error('宿主不支持旧站点账号规范化；原账号保留')
       // Normalize each verified slot, preserving its suffix, label and metadata.
@@ -167,24 +201,27 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
       body = { ...(existing ?? aliases[0]?.[1]), type: 'api', key: PREFIX + connection.id, accountId: connection.name,
         metadata: { ...metadata, uaConnectionId: connection.id, baseURL: connection.baseURL } }
     }
-    if (!isDeepStrictEqual(existing, body)) {
+    // A newly visible hook also needs the host's auth event when its account already existed.
+    if (mounted || !isDeepStrictEqual(existing, body)) {
       const response = await hostAuthSet({ path: { id: current.account }, body })
       const confirmed = (await auths())[current.account]
-      if (response?.data !== true || !isDeepStrictEqual(confirmed, body)) throw new Error('宿主未确认连接注册，请重载并核对')
+      if (response?.data !== true || !isDeepStrictEqual(confirmed, body)) throw new Error('宿主未确认连接注册，请同步后核对')
     }
     await store.confirmRegistration({ id: connection.id, provider: current.provider, account: current.account, expectedRevision: connection.revision })
-    all = await auths()
-    updatePresence(snapshot, all)
-    return { ...current, status: loadedProviders.get(store.path)?.has(current.provider) ? 'registered' : 'reload-required' }
+    const target = host.providers.get(current.provider)
+    target?.updatePresence(await store.snapshot(), await auths())
+    if (!target) return { ...current, status: 'reload-required' }
+    const { message: _previousMessage, ...registered } = current
+    return { ...registered, status: 'registered' }
   }
   const syncConnections = async () => {
     const snapshot = await store.snapshot()
     const connections = []
     for (const connection of snapshot.connections) {
       try { connections.push(await register(connection, { explicit: true })) }
-      catch { connections.push({ connectionId: connection.id, provider: providerOf(connection), status: 'failed', message: '宿主同步未完成；配置和凭据保留，请重载插件后核对' }) }
+      catch { connections.push({ connectionId: connection.id, provider: providerOf(connection), status: 'failed', message: '宿主同步未完成；配置和凭据保留，请核对冲突后重试' }) }
     }
-    return { connections, message: connections.some(item => item.status === 'reload-required') ? '已同步可用账号；新增独立站点需要重载 UA PRO 插件' : '宿主同步结果已核对' }
+    return { connections, message: connections.some(item => item.status === 'reload-required') ? '部分独立供应商尚未载入；连接和密钥已保留，请核对宿主状态' : '宿主同步结果已核对' }
   }
   const removeAuthReference = async (account, original) => {
     if (!hostAuthRemove) throw new Error('宿主不支持账号移除；连接和凭据保留')
@@ -228,7 +265,7 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
       await removeAuthReference(account, current)
     }
     await store.moveHostReference({ account, provider, destination, beforeMove })
-    const lifecycle = providerLifecycles.get(store.path)?.get(provider)
+    const lifecycle = host.providers.get(provider)
     if (lifecycle) await lifecycle.map(current, {}, destination)
     await refreshProviders()
     await prepareState()
@@ -270,7 +307,6 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
         connections: await Promise.all((snapshot?.connections ?? []).map(connection => connectionStatus(connection, all, lifecycle))),
         observed: [...observed.values()].filter(item => item.provider === id) }
     } })
-  let declared = {}
   const getNativeConnection = async (auth, provider = {}, accountHint) => {
     if (auth?.type !== 'api' || typeof auth.key !== 'string' || !auth.key.trim()) return null
     const snapshot = await store.snapshot({ secrets: true })
@@ -383,12 +419,12 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
   }
   const usageHooks = createUAUsage({ providerId: id, input, options, accountManager, getConnection: getNativeConnection, resolveAccount,
     queryKeyUsage: (connection, auth) => createKeyUsage({ fetchImpl, readAuth: executeWithAuth(auth, connection) })(connection) })
+  const nativeAuth = input.magpie ? await createNativeAuthMethod({ store }) : { type: 'api', label: '连接上游 API key', placeholder: '此上游的模型 API key', prompts: [{ type: 'text', key: 'baseURL', message: '上游 Base URL', placeholder: 'https://your-service.example', validate(value) { try { siteRoot(value); return undefined } catch { return '请填写有效的 HTTPS Base URL（本机可用 HTTP）' } } }] }
+  host.providers.set(id, { updatePresence, attachConfig, map: getNativeConnection })
   return {
     async config(config) {
-      declaredConfig = config
-      config.provider ??= {}
-      config.provider[id] ??= { name: siteId ? `UA PRO · ${siteId}` : 'UA PRO', npm: '@ai-sdk/openai-compatible', models: {} }
-      declared = config.provider[id]
+      attachConfig(config)
+      config.provider[id] ??= declared
       const snapshot = await store.snapshot({ secrets: true, lifecycle: true })
       refreshIdentity(snapshot)
       for (const connection of snapshot.connections.filter(item => item.enabled && providerOf(item) === id)) {
@@ -406,8 +442,7 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
         if (present) return present.has(id) ? id : undefined
         return providerActive ? id : undefined
       },
-      methods: [input.magpie ? await createNativeAuthMethod({ store }) : { type: 'api', label: '连接上游 API key', placeholder: '此上游的模型 API key', prompts: [{ type: 'text', key: 'baseURL', message: '上游 Base URL', placeholder: 'https://your-service.example', validate(value) { try { siteRoot(value); return undefined } catch { return '请填写有效的 HTTPS Base URL（本机可用 HTTP）' } } }] },
-        { type: 'oauth', label: '打开 UA PRO 管理', authorize: management }],
+      methods: [nativeAuth, { type: 'oauth', label: '打开 UA PRO 管理', authorize: management }],
       async loader(getAuth, provider) {
         const auth = await getAuth()
         const connection = await getNativeConnection(auth, provider)
@@ -469,6 +504,24 @@ export async function createUASite(input, options, slot) {
   await store.initialize()
   const state = await store.snapshot()
   const ids = [...new Map(state.connections.filter(item => item.independent && item.siteId).map(item => [item.siteId.toLowerCase(), item.siteId])).values()]
-  const id = ids[slot]
-  return id ? createUAPlugin(input, options, { uaStore: store }, id) : {}
+  const siteId = ids[slot]
+  if (!input.magpie) return siteId ? createUAPlugin(input, options, { uaStore: store }, siteId) : {}
+
+  // Magpie loads exports once but enumerates their hooks again after auth changes.
+  // Keep empty slots invisible without making another plugin load necessary.
+  const entry = {}
+  hostFor(input, store.path).slots.set(slot, entry)
+  if (siteId) {
+    entry.provider = `ua-pro-${siteId.toLowerCase()}`
+    entry.hooks = await createUAPlugin(input, options, { uaStore: store }, siteId)
+  }
+  return {
+    async config(config) {
+      entry.config = config
+      await entry.hooks?.config(config)
+    },
+    get auth() { return entry.hooks?.auth },
+    get provider() { return entry.hooks?.auth.provider ? entry.hooks.provider : undefined },
+    get 'chat.headers'() { return entry.hooks?.['chat.headers'] },
+  }
 }
