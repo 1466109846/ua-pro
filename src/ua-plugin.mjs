@@ -56,7 +56,7 @@ function safeModel(model) { return typeof model === 'string' && model && !/[\x00
 
 function hostFor(input, path) {
   const scope = JSON.stringify([input.directory ?? '', path])
-  if (!hosts.has(scope)) hosts.set(scope, { slots: new Map(), providers: new Map() })
+  if (!hosts.has(scope)) hosts.set(scope, { slots: new Map(), providers: new Map(), siteProviders: new Map() })
   return hosts.get(scope)
 }
 
@@ -71,6 +71,13 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
   await store.initialize()
   const id = siteId ? `ua-pro-${siteId.toLowerCase()}` : 'ua-pro'
   const host = hostFor(input, store.path)
+  if (siteId && input.magpie) host.siteProviders.set(id, id)
+  const runtimeProviderOf = (connection, snapshot) => {
+    const provider = providerOf(connection)
+    const receipt = snapshot?.registrations?.[connection.id]
+    if (receipt?.state === 'registered' && owns(receipt.provider, receipt.account)) return receipt.provider
+    return connection.independent ? host.siteProviders.get(provider) ?? 'ua-pro' : 'ua-pro'
+  }
   let providerActive = !siteId || !input.magpie, declaredConfig, declared = {}
   const attachConfig = config => {
     declaredConfig = config
@@ -79,13 +86,21 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
   }
   const knownProviders = new Set([id, 'ua-pro'])
   const refreshIdentity = snapshot => {
-    for (const connection of snapshot.connections) knownProviders.add(providerOf(connection))
+    for (const connection of snapshot.connections) {
+      knownProviders.add(providerOf(connection))
+      knownProviders.add(runtimeProviderOf(connection, snapshot))
+    }
   }
   const siteConflict = (connection, snapshot) => connection.independent && snapshot.connections.some(other => other.independent && providerOf(other) === providerOf(connection) && other.baseURL !== connection.baseURL)
   const updatePresence = (snapshot, all) => {
     refreshIdentity(snapshot)
     if (!siteId || !input.magpie) return
-    providerActive = snapshot.connections.some(connection => connection.enabled && providerOf(connection) === id) && Object.keys(all).some(account => owns(id, account) && slotProvider(account) === id)
+    const provider = host.siteProviders.get(id) ?? id
+    if (provider === 'ua-pro') {
+      providerActive = false
+      return
+    }
+    providerActive = snapshot.connections.some(connection => connection.enabled && providerOf(connection) === id) && Object.keys(all).some(account => owns(provider, account) && slotProvider(account) === provider)
     if (!providerActive && declaredConfig?.provider) delete declaredConfig.provider[id]
     else if (providerActive && declaredConfig?.provider && !declaredConfig.provider[id]) declaredConfig.provider[id] = declared
   }
@@ -93,10 +108,16 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
     const snapshot = await store.snapshot(), all = await auths()
     for (const lifecycle of host.providers.values()) lifecycle.updatePresence(snapshot, all)
     const configured = new Set(snapshot.connections.filter(item => item.independent).map(providerOf))
-    for (const slot of host.slots.values()) {
-      if (!slot.hooks || configured.has(slot.provider)) continue
-      host.providers.delete(slot.provider)
-      slot.provider = slot.hooks = slot.loading = undefined
+    for (const [provider, runtimeProvider] of host.siteProviders) {
+      if (configured.has(provider)) continue
+      host.siteProviders.delete(provider)
+      if (runtimeProvider === 'ua-pro') continue
+      host.providers.delete(provider)
+      for (const slot of host.slots.values()) {
+        if (slot.provider !== provider) continue
+        slot.provider = slot.hooks = slot.loading = undefined
+        if (slot.config?.provider) delete slot.config.provider[provider]
+      }
     }
   }
   const mountSite = async (connection, provider) => {
@@ -106,12 +127,17 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
     if (matching) return matching.loading
     if (host.providers.has(provider)) return
     const slot = slots.find(slot => !slot.provider && slot.config)
-    if (!slot) return
+    if (!slot) {
+      host.siteProviders.set(provider, 'ua-pro')
+      return
+    }
     slot.provider = provider
+    host.siteProviders.set(provider, provider)
     slot.loading = createUAPlugin(input, options, { ...dependencies, uaStore: store }, connection.siteId).then(hooks => {
       host.providers.get(provider).attachConfig(slot.config)
       slot.hooks = hooks
     }, error => {
+      host.siteProviders.delete(provider)
       slot.provider = slot.loading = undefined
       throw error
     })
@@ -134,7 +160,7 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
   const connectionStatus = async (connection, all = {}, snapshot) => {
     snapshot ??= await store.snapshot({ lifecycle: true })
     refreshIdentity(snapshot)
-    const provider = providerOf(connection)
+    const provider = input.magpie ? runtimeProviderOf(connection, snapshot) : providerOf(connection)
     const receipt = snapshot.registrations?.[connection.id]
     const recorded = canonicalProvider(receipt?.provider) === provider && owns(provider, receipt.account) ? provider + receipt.account.slice(slotProvider(receipt.account).length) : undefined
     const existingSlots = Object.entries(all).filter(([slot, auth]) => slotProvider(slot) === provider && auth?.type === 'api' && auth.key === PREFIX + connection.id && (!auth.metadata?.uaConnectionId || auth.metadata.uaConnectionId === connection.id)).map(([slot]) => slot)
@@ -152,7 +178,6 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
     const saved = all[account]
     if (saved && (saved.type !== 'api' || saved.key !== PREFIX + connection.id || saved.metadata?.uaConnectionId && saved.metadata.uaConnectionId !== connection.id)) return { ...base, status: 'conflict', message: '目标宿主账号已被其他凭据占用，未覆盖' }
     if (!saved && receipt?.state === 'registered') return { ...base, status: 'signed-out', message: `宿主账号已移除；本地连接保留，点击“同步到宿主”可重新启用 ${provider}` }
-    if (!host.providers.has(provider)) return { ...base, status: 'reload-required', message: '当前管理会话没有可用的独立供应商槽位；连接和密钥已保留' }
     return { ...base, status: saved ? 'registered' : 'unregistered' }
   }
   const register = async (connection, { syncBinding = false, explicit = false } = {}) => {
@@ -166,9 +191,14 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
     const aliases = Object.entries(all).filter(([slot, auth]) => owns(current.provider, slot) && slotProvider(slot) !== current.provider && auth.type === 'api' && auth.key === PREFIX + connection.id && (!auth.metadata?.uaConnectionId || auth.metadata.uaConnectionId === connection.id))
     if (!explicit && current.status !== 'registered' && receipt?.state !== 'pending' && !aliases.length) return current
     if (!hostAuthSet) return { ...current, status: 'host-unavailable', message: '请从 Magpie 打开管理页后同步连接' }
-    const wasLoaded = host.providers.has(current.provider)
-    await mountSite(connection, current.provider)
-    const mounted = !wasLoaded && host.providers.has(current.provider)
+    const canonicalSiteProvider = providerOf(connection)
+    const siteProvider = canonicalSiteProvider
+    const wasLoaded = host.providers.has(siteProvider)
+    await mountSite(connection, siteProvider)
+    const mounted = !wasLoaded && host.providers.has(siteProvider)
+    all = await auths()
+    current = await connectionStatus(connection, all, await store.snapshot({ lifecycle: true }))
+    if (current.status === 'conflict') throw new Error(current.message)
     if (aliases.length) {
       if (!hostAuthRemove) throw new Error('宿主不支持旧站点账号规范化；原账号保留')
       // Normalize each verified slot, preserving its suffix, label and metadata.
@@ -193,6 +223,8 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
     const existing = all[current.account]
     const metadata = { ...(existing ?? aliases[0]?.[1])?.metadata }
     if (syncBinding && typeof connection.newApiAccountId === 'string') metadata.newApiAccountId = connection.newApiAccountId
+    if (connection.independent && providerOf(connection) !== current.provider) metadata.uaIndependentSite = connection.siteId
+    else delete metadata.uaIndependentSite
     let body
     if (connection.auth?.source === 'host') {
       if (current.status !== 'registered') return current
@@ -208,9 +240,9 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
       if (response?.data !== true || !isDeepStrictEqual(confirmed, body)) throw new Error('宿主未确认连接注册，请同步后核对')
     }
     await store.confirmRegistration({ id: connection.id, provider: current.provider, account: current.account, expectedRevision: connection.revision })
-    const target = host.providers.get(current.provider)
-    target?.updatePresence(await store.snapshot(), await auths())
-    if (!target) return { ...current, status: 'reload-required' }
+    const target = host.providers.get(providerOf(connection)) ?? host.providers.get(current.provider)
+    target?.updatePresence(await store.snapshot({ lifecycle: true }), await auths())
+    if (!host.siteProviders.has(canonicalSiteProvider) && canonicalSiteProvider !== 'ua-pro') host.siteProviders.set(canonicalSiteProvider, 'ua-pro')
     const { message: _previousMessage, ...registered } = current
     return { ...registered, status: 'registered' }
   }
@@ -221,7 +253,8 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
       try { connections.push(await register(connection, { explicit: true })) }
       catch { connections.push({ connectionId: connection.id, provider: providerOf(connection), status: 'failed', message: '宿主同步未完成；配置和凭据保留，请核对冲突后重试' }) }
     }
-    return { connections, message: connections.some(item => item.status === 'reload-required') ? '部分独立供应商尚未载入；连接和密钥已保留，请核对宿主状态' : '宿主同步结果已核对' }
+    await refreshProviders()
+    return { connections, message: connections.some(item => item.status === 'failed') ? '部分连接同步失败；配置和凭据已保留，请核对冲突后重试' : '宿主同步结果已核对' }
   }
   const removeAuthReference = async (account, original) => {
     if (!hostAuthRemove) throw new Error('宿主不支持账号移除；连接和凭据保留')
@@ -234,7 +267,8 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
     const provider = providerOf(connection)
     const all = await auths()
     const marker = PREFIX + connection.id
-    const matches = Object.entries(all).filter(([slot, auth]) => owns(provider, slot) &&
+    const matches = Object.entries(all).filter(([slot, auth]) =>
+      (owns(provider, slot) || auth.metadata?.uaIndependentSite?.toLowerCase() === connection.siteId?.toLowerCase()) &&
       (connection.auth.source === 'host' ? slot === connection.auth.account : auth.type === 'api' && auth.key === marker))
     for (const [slot, auth] of matches) {
       if (connection.auth.source !== 'host' && auth.metadata?.uaConnectionId && auth.metadata.uaConnectionId !== connection.id) throw new Error('宿主账号映射冲突，未移除')
@@ -315,29 +349,30 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
     if (marker && selected !== marker) throw new Error('宿主账号引用与连接标记不一致，请核对账号')
     if (selected) {
       const connection = snapshot.connections.find(item => item.id === selected)
-      if (!connection || providerOf(connection) !== id || connection.enabled === false) throw new Error('此连接已移除、停用或属于其他站点')
+      if (!connection || runtimeProviderOf(connection, snapshot) !== id || connection.enabled === false) throw new Error('此连接已移除、停用或属于其他站点')
       return connection
     }
-    const configuredSite = siteId ? snapshot.connections.find(item => providerOf(item) === id && item.independent) : null
-    const configuredBase = auth.metadata?.baseURL ?? auth.metadata?.endpoint ?? configuredSite?.baseURL ?? provider.options?.baseURL ?? provider.api ?? declared.api ?? options.baseURL
+    const configuredSite = snapshot.connections.find(item => runtimeProviderOf(item, snapshot) === id && item.independent && (!auth.metadata?.uaIndependentSite || auth.metadata.uaIndependentSite.toLowerCase() === item.siteId.toLowerCase()))
+    const configuredSiteBase = configuredSite && (!auth.metadata?.uaIndependentSite || auth.metadata.uaIndependentSite.toLowerCase() === configuredSite.siteId.toLowerCase()) ? configuredSite.baseURL : undefined
+    const configuredBase = auth.metadata?.baseURL ?? auth.metadata?.endpoint ?? configuredSiteBase ?? provider.options?.baseURL ?? provider.api ?? declared.api ?? options.baseURL
     if (!configuredBase) throw new Error('请为当前账号填写上游 Base URL')
     siteRoot(configuredBase)
     const baseURL = new URL(configuredBase).href.replace(/\/+$/, '')
     const all = await auths()
     const owned = slot => typeof slot === 'string' && (slot === id || slot.startsWith(id + '#'))
     const scope = accountHint ?? input.magpie?.account?.(id)
-    const matches = Object.entries(all).filter(([slot, saved]) => owned(slot) && isDeepStrictEqual(saved, auth))
+    const matches = Object.entries(all).filter(([slot, saved]) => (owned(slot) || auth.metadata?.uaIndependentSite && slot.startsWith('ua-pro#')) && isDeepStrictEqual(saved, auth))
     const account = owned(scope) && isDeepStrictEqual(all[scope], auth) ? scope : matches.length === 1 ? matches[0][0] : matches.length === 0 && !Object.keys(all).length ? id : null
     if (!account) throw new Error('无法唯一识别当前宿主账号，请从明确的账号入口重新打开')
     const nativeSelectionId = nativeTemplateSelectionId(auth.metadata)
-    let connection = snapshot.connections.find(item => providerOf(item) === id && item.auth.source === 'host' && item.auth.account === account && item.baseURL === baseURL)
+    let connection = snapshot.connections.find(item => runtimeProviderOf(item, snapshot) === id && item.auth.source === 'host' && item.auth.account === account && item.baseURL === baseURL)
     if (connection?.enabled === false) throw new Error('此连接已停用，请在管理页明确启用后再使用')
     if (!connection || nativeSelectionId && connection.nativeTemplateSelectionId !== nativeSelectionId) {
       const selection = nativeSelectionId ? { ...nativeTemplateChoice(snapshot, auth.metadata.uaTemplate, auth.metadata.protocol), id: nativeSelectionId } : null
       const connectionId = connection?.id ?? `host.${digest([id, account, baseURL])}`
       const existing = snapshot.connections.find(item => item.id === connectionId)
       if (!connection && existing) throw new Error('宿主连接身份冲突，未覆盖已有配置')
-      const result = await store.saveConnection({ connection: connection ?? { id: connectionId, name: auth.accountId ?? `${id} 账号`, enabled: true, siteId, independent: Boolean(siteId),
+      const result = await store.saveConnection({ connection: connection ?? { id: connectionId, name: auth.accountId ?? `${id} 账号`, enabled: true, siteId: runtimeProviderOf({ independent: true, siteId }, snapshot) === 'ua-pro' ? '' : siteId, independent: Boolean(siteId),
         baseURL, protocol: selection?.protocol ?? auth.metadata?.protocol ?? 'auto', apiPaths: {}, modelProtocols: {}, models: [],
         auth: { source: 'host', mode: 'api-key', provider: id, account, key: '', value: '' }, modelBindings: {},
         ...(selection ? { binding: selection.binding, nativeTemplateSelectionId: nativeSelectionId } : {}),

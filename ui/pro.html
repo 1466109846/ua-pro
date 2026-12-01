@@ -24,7 +24,7 @@
         <a href="#settings" data-view-link="settings">设置</a>
       </nav>
       <dl class="pro-side-meta">
-        <div class="pro-local-note"><dt>本地保存</dt><dd>密钥只存本机，不会显示在页面上。</dd></div>
+        <div class="pro-local-note"><dt>本地保存</dt><dd>密钥只存本机；输入时默认隐藏，可点击“显示”临时查看。</dd></div>
         <div><dt>运行版本</dt><dd id="pro-version">—</dd></div>
         <div><dt>配置 generation</dt><dd id="pro-generation" class="mono">—</dd></div>
         <div><dt>运行</dt><dd id="pro-runtime">读取中</dd></div>
@@ -78,8 +78,8 @@
                 <p id="conn-host-note" class="hint" hidden>凭据由 Magpie 宿主账号提供，此处不保存 key。</p>
                 <div class="grid2">
                   <label class="field">方式<select id="conn-auth-mode"><option value="api-key">API key（按协议发送）</option><option value="bearer">Authorization: Bearer</option><option value="custom">完整 Authorization 值</option><option value="none">不发送凭据</option></select></label>
-                  <label class="field" id="conn-key-field">Key<input id="conn-key" type="password" autocomplete="new-password" spellcheck="false"></label>
-                  <label class="field" id="conn-value-field" hidden>Authorization 值<input id="conn-value" type="password" autocomplete="new-password" spellcheck="false"></label>
+                  <div class="field" id="conn-key-field"><label for="conn-key">Key</label><div class="secret-control"><input id="conn-key" type="password" autocomplete="new-password" spellcheck="false"><button id="conn-key-toggle" class="secret-toggle" type="button" aria-label="显示密钥" aria-pressed="false">显示</button></div></div>
+                  <div class="field" id="conn-value-field" hidden><label for="conn-value">Authorization 值</label><div class="secret-control"><input id="conn-value" type="password" autocomplete="new-password" spellcheck="false"><button id="conn-value-toggle" class="secret-toggle" type="button" aria-label="显示密钥" aria-pressed="false">显示</button></div></div>
                 </div>
                 <p id="conn-secret-state" class="hint"></p>
                 <label class="check" id="conn-clear-field" hidden><input id="conn-clear-secret" type="checkbox">清除已保存凭据</label>
@@ -113,7 +113,7 @@
                 <label class="check"><input id="conn-enabled" type="checkbox" checked>启用此连接</label>
                 <label class="check"><input id="conn-independent" type="checkbox">作为独立供应商显示（不勾选时，位于 UA PRO 的账号列表）</label>
                 <label class="field" id="conn-site-field">站点 ID<input id="conn-site" maxlength="64" spellcheck="false" placeholder="main"></label>
-                <p class="hint">新增独立供应商保存后需重载 UA PRO 插件，再到 Magpie 供应商列表查看。</p>
+                <p class="hint">保存后会立即同步到宿主；若显示在独立供应商列表，可直接选择对应站点。</p>
                 <label class="field" id="conn-site-account-field">余额与签到账号<select id="conn-site-account"><option value="">不绑定签到账号（仅查询 Key 用量）</option></select></label>
                 <div class="row-actions conn-account-open-row"><button id="conn-account-open" type="button" class="ghost" aria-haspopup="dialog">在此添加 Cookie / 令牌（可选）</button></div>
                 <p id="conn-site-account-hint" class="hint">绑定只影响余额与签到，不复制凭据，也不改变模型请求；保存时按站点根地址校验。</p>
@@ -346,11 +346,11 @@
       </div>
       <div class="grid2">
         <label class="field">认证方式<select id="ca-auth-mode"><option value="cookie">Cookie（推荐）</option><option value="token">系统访问令牌</option></select></label>
-        <label class="field"><span id="ca-credential-label">Cookie</span><input id="ca-credential" type="password" autocomplete="new-password" spellcheck="false"></label>
+        <div class="field"><span id="ca-credential-label">Cookie</span><div class="secret-control"><input id="ca-credential" type="password" autocomplete="new-password" spellcheck="false"><button class="secret-toggle" type="button" data-secret-toggle="ca-credential" aria-label="显示密钥" aria-pressed="false">显示</button></div></div>
       </div>
       <div id="ca-agentrouter-fields" class="grid2" hidden>
         <label class="field">AgentRouter 登录用户名<input id="ca-username" autocomplete="username" spellcheck="false"></label>
-        <label class="field">AgentRouter 登录密码<input id="ca-password" type="password" autocomplete="new-password" spellcheck="false"></label>
+        <div class="field"><label for="ca-password">AgentRouter 登录密码</label><div class="secret-control"><input id="ca-password" type="password" autocomplete="new-password" spellcheck="false"><button class="secret-toggle" type="button" data-secret-toggle="ca-password" aria-label="显示密钥" aria-pressed="false">显示</button></div></div>
       </div>
       <p class="hint">默认启用并允许签到，额度倍率为 500000 quota / USD；定时安排和倍率调整请到“余额与签到”独立页面。创建后只会选入连接草稿，仍需点击“保存连接”才会绑定。</p>
       <p id="conn-account-error" class="form-error" role="alert"></p>

@@ -299,8 +299,6 @@ function validateSites(connections, { legacy = false } = {}) {
     if (bases.has(identity) && bases.get(identity) !== target) throw fail('同一站点 id（不区分大小写）的 Base URL 必须一致', 400, 'siteId');
     bases.set(identity, target);
   }
-  const independent = new Set(connections.filter((item) => item.independent).map((item) => item.siteId));
-  if (independent.size > 8) throw fail('独立站点最多 8 个', 400, 'independent');
 }
 
 function normalizeState(raw) {

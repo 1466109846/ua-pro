@@ -683,6 +683,10 @@ dd {
   font-weight: 600;
 }
 
+.field > label {
+  font: inherit;
+}
+
 .field input,
 .field select,
 .field textarea {
@@ -697,6 +701,26 @@ dd {
   color: var(--ink);
   font-size: 13px;
   line-height: 1.45;
+}
+
+.secret-control {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+}
+
+.secret-control input {
+  flex: 1;
+  width: 0;
+}
+
+.secret-toggle {
+  flex: 0 0 auto;
+  min-width: 62px;
+  min-height: 38px;
+  padding: 6px 10px;
+  font-size: 12px;
 }
 
 .field textarea {

@@ -200,14 +200,16 @@ export function connectionForModelQuery(connection) {
   return safe
 }
 export function connectionHostView(state = {}, connection = {}) {
-  const provider = connection.independent && connection.siteId ? `ua-pro-${connection.siteId.toLowerCase()}` : 'ua-pro'
+  const dedicatedProviders = Array.isArray(state.runtime?.connections) ? new Set(state.runtime.connections.filter(item => item.status === 'registered' && item.provider?.startsWith('ua-pro-')).map(item => item.provider)) : null
+  const configuredProvider = connection.independent && connection.siteId ? `ua-pro-${connection.siteId.toLowerCase()}` : 'ua-pro'
+  const provider = dedicatedProviders && connection.independent && connection.siteId && !dedicatedProviders.has(configuredProvider) ? 'ua-pro' : configuredProvider
   const host = state.runtime?.connections?.find(item => item.connectionId === connection.id)
   if (connection.enabled === false) return { label: '连接已停用', detail: `${provider} · 此连接不参与模型请求` }
-  if (state.runtime?.mode !== 'host') return { label: '仅本地保存，未同步到宿主', detail: `在 Magpie 打开 UA PRO 管理并同步后，连接位于 ${provider} 的账号列表` }
+  if (state.runtime?.mode !== 'host') return { label: '仅本地保存，未同步到宿主', detail: `在 Magpie 打开 UA PRO 管理并同步后，连接位于 ${configuredProvider} 的账号列表` }
   if (host?.status === 'registered') return { label: '已注册到宿主', detail: `Magpie 供应商 ${host.provider || provider} · 账号 ${connection.name || host.account}；无需重启插件` }
-  if (host?.status === 'reload-required') return { label: '独立供应商未载入', detail: `供应商 ${host.provider || provider} 尚未载入。${host.message || '当前会话无法热同步；连接与密钥已保留。'}` }
-  if (host?.status === 'signed-out') return { label: '宿主账号已移除', detail: `本地连接和模板保留；点击“同步到宿主”重新启用 ${host.provider || provider}，原生账号需重新登录` }
-  if (host?.status === 'legacy') return { label: '旧站点账号待恢复', detail: host.message || `请在概览核对并恢复到 ${provider}` }
+  if (host?.status === 'reload-required') return { label: '宿主尚未确认', detail: host.message || `供应商 ${host.provider || provider} 尚未确认注册；请使用“同步到宿主”重试。` }
+  if (host?.status === 'signed-out') return { label: '宿主账号已移除', detail: `本地连接和模板保留；点击“同步到宿主”重新启用 ${host.provider || configuredProvider}，原生账号需重新登录` }
+  if (host?.status === 'legacy') return { label: '旧站点账号待恢复', detail: host.message || `请在概览核对并恢复到 ${configuredProvider}` }
   return { label: host?.status === 'conflict' ? '账号冲突，未覆盖' : '尚未同步到宿主', detail: host?.message || `点击“同步到宿主”注册到 ${provider} 的账号列表` }
 }
 const HOST_ACCOUNT_STATUSES = new Set(['mapped', 'unresolved', 'unsupported', 'legacy', 'native'])
@@ -342,6 +344,33 @@ export function testRequestIdentity(payload) {
   const stable = value => Array.isArray(value) ? value.map(stable) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])])) : value
   return JSON.stringify(stable(payload))
 }
+export function connectionDraftFingerprint(draft, clearSecrets = false) {
+  return JSON.stringify({ draft, clearSecrets: Boolean(clearSecrets) })
+}
+
+export function toggleSecretVisibility(input, button) {
+  const visible = input.type === 'password'
+  input.type = visible ? 'text' : 'password'
+  button.textContent = visible ? '隐藏' : '显示'
+  button.setAttribute('aria-pressed', String(visible))
+  button.setAttribute('aria-label', `${visible ? '隐藏' : '显示'}密钥`)
+  return visible
+}
+
+export function hostSyncConfirmed(result) {
+  if (!result || !Array.isArray(result.connections)) return false
+  return result.connections.every(item => ['registered', 'disabled'].includes(item.status))
+}
+
+export async function syncDraftBeforeHostSync({ draft, save, sync }) {
+  try {
+    if (draft && !await save(draft)) return false
+    return hostSyncConfirmed(await sync())
+  } catch {
+    return false
+  }
+}
+
 export async function requestOperation(fetcher, action, payload, operationId) {
   try {
     const response = await fetcher(`./api/pro/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...payload, operationId }) })
@@ -427,7 +456,7 @@ async function mount() {
     if (!keepDraft) { dirtyConnection = false; dirtyTemplate = false; dirtyTestSample = false }
   }
   async function run(action, payload, complete) {
-    if (locked()) return
+    if (locked()) return false
     showError(null)
     operation = { action, payload, id: crypto.randomUUID(), complete }
     setBusy(true)
@@ -441,9 +470,9 @@ async function mount() {
       $('pro-pending').hidden = false
       text('pro-pending-text', `${result.error} 操作标识：${operation.id}`)
       status('结果未知，等待查询')
-      return
+      return false
     }
-    if (!result.ok) { operation = null; if (!showFormError(action, result)) showError(operationErrorText(result)); status('操作未完成，草稿保留'); return }
+    if (!result.ok) { operation = null; if (!showFormError(action, result)) showError(operationErrorText(result)); status('操作未完成，草稿保留'); return false }
     try {
       await refresh()
     } catch (error) {
@@ -455,11 +484,12 @@ async function mount() {
       $('pro-pending').hidden = false
       text('pro-pending-text', `账号保存已有响应，但列表刷新未完成。请查询原操作，不要再次创建。操作标识：${pending.id}`)
       status('等待恢复账号保存结果')
-      return
+      return false
     }
     operation = null
     if (complete) await complete(result.data)
     status(action === 'test' ? result.data.result?.status === 'passed' ? '测试完成：通过' : '测试完成：未通过，请查看本次原因' : action === 'connections/save' ? connectionSaveMessage(result.data) : action === 'connections/sync' ? result.data.message || '宿主同步完成，请刷新 Magpie 供应商和模型列表' : action === 'routes/apply' ? '模型路由已保存，请在 Magpie 重新获取模型或重载插件' : result.data.activation ? '已保存绑定；等待宿主后续请求确认使用版本' : '操作完成')
+    return result.data
   }
   async function recover() {
     if (!pending || loading) return
@@ -805,6 +835,16 @@ async function mount() {
     $('ca-credential').value = ''
     $('ca-password').value = ''
   }
+  function resetSecretVisibility(ids) {
+    for (const id of ids) {
+      const input = $(id), toggle = document.querySelector(`[data-secret-toggle="${id}"]`)
+      if (!input || !toggle) continue
+      input.type = 'password'
+      toggle.textContent = '显示'
+      toggle.setAttribute('aria-pressed', 'false')
+      toggle.setAttribute('aria-label', '显示密钥')
+    }
+  }
   function connectionAccountCanClose() {
     if (connectionAccountSaving) {
       text('conn-account-error', '正在保存站点账号，请等待结果；不要重复提交。')
@@ -863,6 +903,7 @@ async function mount() {
     })
     $('conn-account-dialog').addEventListener('close', () => {
       clearConnectionAccountSecrets()
+      resetSecretVisibility(['ca-credential', 'ca-password'])
       $('ca-recover').hidden = true
       dirtyConnectionAccount = false
       connectionAccountBaseline = null
@@ -912,7 +953,7 @@ async function mount() {
         dirtyConnectionAccount = false
         dirtyConnection = true
         text('connection-form-state', '未保存')
-        text('connection-form-status', '账号已保存并选入连接草稿；点击保存连接才会绑定')
+        text('connection-form-status', '账号已保存并选入连接草稿；点击“保存连接”或“同步到宿主”完成绑定。')
         closeConnectionAccountDialog({ force: true })
       })
       if (pending?.action === 'connection-accounts/save') {
@@ -937,12 +978,13 @@ async function mount() {
     $('connection-panel').hidden = false; $('connection-form').hidden = false; $('binding-form').hidden = true
     text('connection-form-title', item ? '编辑连接' : '添加连接')
     for (const [id, value] of Object.entries({ 'conn-name': item?.name ?? '', 'conn-base': item?.baseURL ?? '', 'conn-protocol': item?.protocol ?? 'auto', 'conn-auth-mode': item?.auth.mode ?? 'api-key', 'conn-key': '', 'conn-value': '', 'conn-models': (item?.models ?? []).join('\n'), 'conn-model-protocols': Object.entries(item?.modelProtocols ?? {}).map(([key, value]) => `${key} = ${value}`).join('\n'), 'conn-site': item?.siteId ?? '' })) $(id).value = value
+    resetSecretVisibility(['conn-key', 'conn-value'])
     $('conn-enabled').checked = item?.enabled !== false; $('conn-independent').checked = Boolean(item?.independent); $('conn-clear-secret').checked = false
     renderConnectionAccountOptions(item?.newApiAccountId ?? '')
     for (const control of document.querySelectorAll('[data-api-path]')) control.value = item?.apiPaths?.[control.dataset.apiPath] ?? ''
     $('connection-remove').hidden = !item; $('conn-binding-field').hidden = Boolean(item); $('conn-binding-note').hidden = !item
     $('conn-binding').value = 'auto'; clearFormFeedback($('connection-form')); text('connection-form-status', ''); updateAuthFields()
-    connectionBaseline = JSON.stringify(connectionDraft()); dirtyConnection = false; text('connection-form-state', '')
+    connectionBaseline = connectionDraftFingerprint(connectionDraft(), $('conn-clear-secret').checked); dirtyConnection = false; text('connection-form-state', '')
     const cachedCatalog = catalogFor(state, item?.id)
     if (cachedCatalog) showModelResult(cachedCatalog)
     if (reveal) revealPanel($('connection-form'), $('conn-name'))
@@ -1308,7 +1350,61 @@ async function mount() {
   for (const link of document.querySelectorAll('[data-view-link]')) link.addEventListener('click', event => { event.preventDefault(); navigate(link.dataset.viewLink) })
   for (const link of document.querySelectorAll('[data-leave]')) link.addEventListener('click',event => { if (!allowLeave()) event.preventDefault() })
   for (const control of document.querySelectorAll('[data-action="connection-new"]')) control.addEventListener('click', () => editConnection())
-  $('host-sync').addEventListener('click', () => { if (allowLeave()) void run('connections/sync', {}) })
+  async function saveConnectionDraft(current) {
+    if (!$('connection-form') || $('connection-form').hidden) return true
+    current ??= connectionDraft()
+    if (!current.name || !current.baseURL) {
+      showFormError('connections/save', { error: '请填写连接名称和地址', fields: current.name ? { baseURL: '' } : { name: '' } })
+      return false
+    }
+    try {
+      let saveResult
+      const saved = await run('connections/save', { connection: current, expectedRevision: connection?.revision,
+        clearSecrets: $('conn-clear-secret').checked ? ['key', 'value'] : [] }, data => {
+          saveResult = data
+          dirtyConnection = false
+          editConnection(data.connection, { reveal: false })
+          text('connection-form-status', connectionSaveMessage(data))
+        })
+      return Boolean(saved && saveResult && !pending)
+    } catch (error) {
+      showFormError('connections/save', { error: error.message })
+      return false
+    }
+  }
+  async function syncToHost() {
+    if (locked()) { showError('操作进行中或结果未知，请先确认结果。'); return }
+    if (dirtyTemplate || dirtyTestSample || dirtyConnectionAccount) {
+      showError('其他表单还有未保存草稿，请先保存或放弃后再同步到宿主。')
+      return
+    }
+    let hasConnectionDraft = false
+    if (!$('connection-form').hidden) {
+      try { hasConnectionDraft = connectionDraftFingerprint(connectionDraft(), $('conn-clear-secret').checked) !== connectionBaseline }
+      catch { hasConnectionDraft = true }
+    }
+    let syncResult
+    const proceed = await syncDraftBeforeHostSync({
+      draft: hasConnectionDraft ? connectionDraft() : null,
+      save: saveConnectionDraft,
+      sync: async () => {
+        syncResult = await run('connections/sync', {})
+        if (!hostSyncConfirmed(syncResult)) {
+          const failed = (syncResult?.connections ?? []).filter(item => !['registered', 'disabled'].includes(item.status))
+          const details = failed.map(item => `${item.connectionId}: ${item.message || item.status}`).join('；')
+          showError(details ? `宿主同步未全部确认：${details}` : '宿主没有确认同步结果，请重新读取后核对账号列表。')
+          return { connections: [{ status: 'failed' }] }
+        }
+        return syncResult
+      },
+    })
+    if (!proceed) return
+    dirtyConnection = false
+    text('connection-form-state', '已保存')
+    text('connection-form-status', syncResult?.message || '连接已保存并已同步到宿主；已核对宿主账号列表。')
+    status(syncResult?.message || '连接已保存并已同步到宿主；可在概览查看账号与连接对应关系。')
+  }
+  $('host-sync').addEventListener('click', () => { void syncToHost() })
   $('pro-reload').addEventListener('click', async () => { if (!allowLeave()) return; try { await refresh(false); status('已重新读取') } catch (error) { showError(error) } })
   $('pro-recover').addEventListener('click', recover)
   $('pro-close').addEventListener('click', async () => { if (!allowLeave()) return; await fetch('./api/cancel', { method:'POST',headers:{'content-type':'application/json'},body:'{}' }); document.body.replaceChildren(node('main','配置已关闭。此前保存的更改已保留。','empty')) })
@@ -1316,7 +1412,18 @@ async function mount() {
     if (event.target.getAttribute?.('aria-invalid') === 'true') event.target.removeAttribute('aria-invalid')
     if (!$('pro-error').hidden && !pending) showError(null)
   })
-  $('connection-form').addEventListener('input', () => { text('connection-form-status', ''); try { dirtyConnection = JSON.stringify(connectionDraft()) !== connectionBaseline } catch { dirtyConnection = true } text('connection-form-state',dirtyConnection ? '未保存' : '无修改') })
+  const updateConnectionDirty = () => {
+    text('connection-form-status', '')
+    try { dirtyConnection = connectionDraftFingerprint(connectionDraft(), $('conn-clear-secret').checked) !== connectionBaseline }
+    catch { dirtyConnection = true }
+    text('connection-form-state', dirtyConnection ? '未保存' : '无修改')
+  }
+  $('connection-form').addEventListener('input', updateConnectionDirty)
+  $('connection-form').addEventListener('change', updateConnectionDirty)
+  for (const toggle of document.querySelectorAll('[data-secret-toggle]')) {
+    const id = toggle.dataset.secretToggle
+    toggle.addEventListener('click', () => toggleSecretVisibility($(id), toggle))
+  }
   $('conn-auth-mode').addEventListener('change',updateAuthFields)
   $('conn-base').addEventListener('input',()=>{if(!$('connection-form').hidden)renderConnectionAccountOptions()})
   $('conn-model-fetch').addEventListener('click', () => { void fetchConnectionModels() })
