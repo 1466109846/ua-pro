@@ -1,6 +1,6 @@
 {
   "name": "opencode-claude-code-ua",
-  "version": "0.3.17",
+  "version": "0.4.0.1",
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
@@ -29,9 +29,7 @@
     "ui",
     "assets",
     "README.md",
-    "CHANGELOG.md",
-    "NOTICE.md",
-    "LICENSE"
+    "CHANGELOG.md"
   ],
   "scripts": {
     "check": "node --check index.mjs && node --check src/plugin.mjs && node --check lib/parameters.mjs",

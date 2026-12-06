@@ -75,7 +75,10 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
   const runtimeProviderOf = (connection, snapshot) => {
     const provider = providerOf(connection)
     const receipt = snapshot?.registrations?.[connection.id]
-    if (receipt?.state === 'registered' && owns(receipt.provider, receipt.account)) return receipt.provider
+    // A receipt only counts while it still matches the connection's current identity;
+    // editing siteId or the independent switch must move the account, not keep the old slot.
+    const current = connection.independent ? (host.siteProviders.get(provider) ?? provider) : 'ua-pro'
+    if (receipt?.state === 'registered' && owns(receipt.provider, receipt.account) && (receipt.provider === current || (connection.independent && receipt.provider === provider))) return receipt.provider
     return connection.independent ? host.siteProviders.get(provider) ?? 'ua-pro' : 'ua-pro'
   }
   let providerActive = !siteId || !input.magpie, declaredConfig, declared = {}
@@ -172,8 +175,13 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
       const saved = all[account]
       const endpoint = saved?.metadata?.baseURL ?? saved?.metadata?.endpoint
       if (slotProvider(account) !== provider) return { ...base, status: 'legacy', message: '旧宿主账号的供应商 id 含大写；请在概览核对并恢复此账号' }
-      if (saved?.type !== 'api' || !saved.key || !endpoint || siteRoot(endpoint) !== siteRoot(connection.baseURL)) return { ...base, status: receipt?.state === 'registered' ? 'signed-out' : 'unregistered', message: '该宿主账号已移除或尚未确认；原生凭据需从宿主重新登录' }
-      return { ...base, status: 'registered' }
+      const usable = saved?.type === 'api' && saved.key && endpoint
+      if (usable && siteRoot(endpoint) === siteRoot(connection.baseURL)) return { ...base, status: 'registered' }
+      // The native Key lives only in the host, so syncing can never restore this connection.
+      const message = !saved ? `Magpie 中已没有宿主账号 ${account}；原生 Key 只保存在宿主，同步无法恢复。需要时请在 Magpie 重新添加，否则可删除这个连接`
+        : usable ? `宿主账号 ${account} 已改用其他上游地址，这个连接是旧地址的记录，同步不会更新；删除它不影响该宿主账号`
+          : `宿主账号 ${account} 缺少可用的 API Key 或上游地址；请在 Magpie 重新登录该账号`
+      return { ...base, status: receipt?.state === 'registered' ? 'signed-out' : 'unregistered', message }
     }
     const saved = all[account]
     if (saved && (saved.type !== 'api' || saved.key !== PREFIX + connection.id || saved.metadata?.uaConnectionId && saved.metadata.uaConnectionId !== connection.id)) return { ...base, status: 'conflict', message: '目标宿主账号已被其他凭据占用，未覆盖' }
@@ -222,7 +230,10 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
     }
     const existing = all[current.account]
     const metadata = { ...(existing ?? aliases[0]?.[1])?.metadata }
-    if (syncBinding && typeof connection.newApiAccountId === 'string') metadata.newApiAccountId = connection.newApiAccountId
+    if (syncBinding && typeof connection.newApiAccountId === 'string') {
+      if (connection.newApiAccountId) metadata.newApiAccountId = connection.newApiAccountId
+      else if (existing?.metadata?.newApiAccountId) metadata.newApiAccountId = ''
+    }
     if (connection.independent && providerOf(connection) !== current.provider) metadata.uaIndependentSite = connection.siteId
     else delete metadata.uaIndependentSite
     let body
@@ -244,6 +255,7 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
     target?.updatePresence(await store.snapshot({ lifecycle: true }), await auths())
     if (!host.siteProviders.has(canonicalSiteProvider) && canonicalSiteProvider !== 'ua-pro') host.siteProviders.set(canonicalSiteProvider, 'ua-pro')
     const { message: _previousMessage, ...registered } = current
+    if (connection.independent && current.provider === 'ua-pro') return { ...registered, status: 'registered', degraded: true, message: `独立站点槽位已满（最多 8 个），${connection.siteId} 暂并入 UA PRO 主池；停用其他独立站点并重启宿主后可单独显示` }
     return { ...registered, status: 'registered' }
   }
   const syncConnections = async () => {
@@ -267,9 +279,14 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
     const provider = providerOf(connection)
     const all = await auths()
     const marker = PREFIX + connection.id
+    // A native slot whose address moved now maps to a newer connection; deleting this old record must keep it.
+    const movedAway = auth => {
+      const endpoint = auth?.metadata?.baseURL ?? auth?.metadata?.endpoint
+      try { return typeof endpoint === 'string' && new URL(endpoint).href.replace(/\/+$/, '') !== connection.baseURL } catch { return false }
+    }
     const matches = Object.entries(all).filter(([slot, auth]) =>
       (owns(provider, slot) || auth.metadata?.uaIndependentSite?.toLowerCase() === connection.siteId?.toLowerCase()) &&
-      (connection.auth.source === 'host' ? slot === connection.auth.account : auth.type === 'api' && auth.key === marker))
+      (connection.auth.source === 'host' ? slot === connection.auth.account && !movedAway(auth) : auth.type === 'api' && auth.key === marker))
     for (const [slot, auth] of matches) {
       if (connection.auth.source !== 'host' && auth.metadata?.uaConnectionId && auth.metadata.uaConnectionId !== connection.id) throw new Error('宿主账号映射冲突，未移除')
       await removeAuthReference(slot, auth)
@@ -426,26 +443,69 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
     const originalAuth = account ? all[account] : undefined
     const connection = originalAuth ? await getNativeConnection(originalAuth, declared, account).catch(() => null) : null
     const hostBinding = originalAuth && connection ? { account, selected: originalAuth.metadata?.newApiAccountId ?? connection.newApiAccountId ?? null, changed: false } : undefined
-    const session = await (dependencies.startSetup ?? startSetupServer)({ store: legacyStore, accountManager, hostBinding, uaService: service, finishOnSave: false })
-    return { url: new URL('pro', session.url).href, method: 'auto', instructions: '在 UA PRO 中管理连接和模板；保存版本与应用连接分开。完成后关闭页面返回 Magpie。',
+    const conflict = message => Object.assign(new Error(message), { status: 409 })
+    const finishBinding = async () => {
+      if (!hostBinding?.changed) return
+      if (!isDeepStrictEqual((await auths())[account], originalAuth)) throw conflict('宿主账号已改变，余额绑定未写入；请重新打开核对')
+      const bound = (await store.snapshot()).connections.find(item => item.id === connection.id)
+      if (!bound) throw conflict('连接已移除，余额绑定未写入')
+      let saved
+      try { saved = await service.execute('connections/save', { connection: { ...bound, newApiAccountId: hostBinding.selected ?? '' }, expectedRevision: bound.revision }) }
+      catch { throw conflict('余额与签到绑定未保存，请重新打开并核对站点与账号') }
+      if (saved.registration !== 'registered') throw conflict('绑定已保存在连接中，宿主尚未确认；请重新打开管理页同步')
+      hostBinding.changed = false
+    }
+    const beforeHostHandoff = async rows => {
+      await finishBinding()
+      const snapshot = await store.snapshot({ lifecycle: true }), latest = await auths()
+      for (const row of rows.filter(item => item.status === 'registered')) {
+        const saved = snapshot.connections.find(item => item.id === row.connectionId)
+        const current = saved && await connectionStatus(saved, latest, snapshot)
+        if (current?.status !== 'registered' || current.provider !== row.provider || current.account !== row.account) {
+          throw conflict(`宿主账号映射已变化：${row.name || row.connectionId}；请重新读取后核对，此次未返回 Magpie。`)
+        }
+      }
+    }
+    const session = await (dependencies.startSetup ?? startSetupServer)({ store: legacyStore, accountManager, hostBinding, uaService: service, finishOnSave: false,
+      ...(input.magpie && hostAuthSet ? { hostSyncProvider: id, beforeHostHandoff } : {}) })
+    return { url: new URL('pro', session.url).href, method: 'auto', instructions: '在 UA PRO 中管理连接和模板。点击“同步并返回 Magpie”完成当前供应商的同步。',
       async callback(_code, { signal } = {}) {
-        let stop
+        let stop, preserveReceipt = false
         try {
           const result = await (signal ? Promise.race([session.finished, new Promise(resolve => { stop = () => resolve({ status: 'cancelled' }); if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true }) })]) : session.finished)
           if (result.status === 'timeout') return { type: 'failed', error: '配置会话已超时；已保存的更改保留' }
           if (signal?.aborted) return { type: 'failed', error: '配置已取消；此前保存的更改保留' }
-          if (hostBinding?.changed) {
-            const current = (await auths())[account]
-            if (!isDeepStrictEqual(current, originalAuth)) return { type: 'failed', error: '宿主账号已改变，余额绑定未写入；请重新打开核对' }
-            const bound = (await store.snapshot()).connections.find(item => item.id === connection.id)
-            if (!bound) return { type: 'failed', error: '连接已移除，余额绑定未写入' }
-            try {
-              const saved = await service.execute('connections/save', { connection: { ...bound, newApiAccountId: hostBinding.selected ?? '' }, expectedRevision: bound.revision })
-              if (saved.registration !== 'registered') return { type: 'failed', error: '绑定已保存在连接中，宿主尚未确认；请重新打开管理页同步' }
-            } catch { return { type: 'failed', error: '余额与签到绑定未保存，请重新打开并核对站点与账号' } }
+          if (result.status === 'managed' && result.hostSync) {
+            const target = typeof result.provider === 'string' ? canonicalProvider(result.provider) : ''
+            if (target !== id || !knownProviders.has(target) || !Array.isArray(result.accounts) || result.accounts.length === 0) {
+              return { type: 'failed', error: '宿主同步回交信息无效；账号记录已保留，请重新打开管理页核对' }
+            }
+            const all = await auths()
+            const snapshot = await store.snapshot({ lifecycle: true })
+            for (const slot of result.accounts) {
+              if (!owns(target, slot) || !all[slot]) return { type: 'failed', error: `宿主账号 ${slot} 已变化；账号记录已保留，请重新打开核对` }
+              let matched = false
+              for (const item of snapshot.connections) {
+                const current = await connectionStatus(item, all, snapshot)
+                if (item.enabled && current.status === 'registered' && current.provider === target && current.account === slot) { matched = true; break }
+              }
+              if (!matched) return { type: 'failed', error: `宿主账号 ${slot} 与 WebUI 连接映射不符；账号记录已保留，请重新同步` }
+            }
+            // Independent IDs over the host slot limit are registered under ua-pro.
+            // Return that verified target so Magpie's completion restores the right row.
+            preserveReceipt = true
+            return { type: 'success', provider: target }
           }
+          try { await finishBinding() }
+          catch (error) { return { type: 'failed', error: error.status === 409 ? error.message : '余额与签到绑定未保存，请重新打开管理页核对' } }
+          // The host only saves a login that yields a credential or an existing account.
+          if (!account && !Object.keys(await auths()).some(slot => slot === id || slot.startsWith(id + '#'))) return { type: 'failed', error: '尚未同步任何连接到宿主；已保存的配置保留，请在管理页点击“同步到宿主”' }
           return { type: 'success' }
-        } finally { if (stop) signal.removeEventListener('abort', stop); await session.close() }
+        } finally {
+          if (stop) signal.removeEventListener('abort', stop)
+          if (preserveReceipt && session.retire) await session.retire()
+          else await session.close()
+        }
       } }
   }
   const resolveAccount = async auth => {

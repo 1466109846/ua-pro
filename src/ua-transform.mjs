@@ -3,6 +3,8 @@ import { applyParameters, compileParameters, isObject } from '../lib/parameters.
 
 // Historical @1 templates from sub2api-magpie-plugin a22d079b (0.4.16).
 const CODEX_VERSION = '0.159.0';
+// Antigravity CLI persona; cloudcode-pa gates -high Gemini models below cli/1.1.22.
+const ANTIGRAVITY_VERSION = '1.1.22';
 const CLAUDE_V1_VERSION = '2.1.296';
 const CLAUDE_V2_VERSION = '2.1.329';
 const IDENTITY_PROMPT = "You are Claude Code, Anthropic's official CLI for Claude.";
@@ -123,7 +125,7 @@ export function validateTemplate(raw) {
   const identity = optional(raw.identity, {});
   known(identity, ['detector', 'mode', 'session', 'userAgent', 'version'], 'identity');
   out.identity = {
-    detector: enumeration(optional(identity.detector, 'none'), ['codex-ua', 'claude-ua', 'none'], 'identity.detector'),
+    detector: enumeration(optional(identity.detector, 'none'), ['codex-ua', 'claude-ua', 'antigravity-ua', 'none'], 'identity.detector'),
     mode: enumeration(optional(identity.mode, 'preserve'), ['reference-compatible', 'preserve'], 'identity.mode'),
     session: enumeration(optional(identity.session, 'preserve'), ['reference-stable', 'host', 'preserve', 'off'], 'identity.session'),
     userAgent: headerText(optional(identity.userAgent, ''), 'identity.userAgent'), version: headerText(optional(identity.version, ''), 'identity.version'),
@@ -184,6 +186,14 @@ export function builtinTemplates() {
   const codex = make('builtin.codex', 'Codex', 'responses', 'codex-ua', CODEX_VERSION, 'codex_cli_rs/{{client.version}} ({{platform}}; {{arch}}) {{terminal}}');
   codex.headers = [header('openai-beta', 'set-if-missing', 'responses=experimental'), header('originator', 'set-if-missing', 'codex_cli_rs'), header('version', 'set-if-missing', '{{client.version}}')];
   codex.body.codexMetadata = true;
+  // Same Codex identity for every upstream protocol the site serves; Responses-only extras stay scoped.
+  const codex2 = make(codex.id, codex.name, 'responses', 'codex-ua', CODEX_VERSION, codex.identity.userAgent);
+  codex2.revision = 2;
+  codex2.basedOn = { id: codex.id, revision: codex.revision };
+  codex2.protocols = ['responses', 'chat-completions', 'gemini'];
+  codex2.operations = codex2.protocols.flatMap(protocol => OPERATIONS[protocol]);
+  codex2.headers = [{ ...header('openai-beta', 'set-if-missing', 'responses=experimental'), operations: ['responses'] }, header('originator', 'set-if-missing', 'codex_cli_rs'), header('version', 'set-if-missing', '{{client.version}}')];
+  codex2.body.codexMetadata = true;
   const claude = make('builtin.claude-code', 'Claude Code', 'anthropic', 'claude-ua', CLAUDE_V1_VERSION, `claude-cli/${CLAUDE_V1_VERSION} (external, cli)`);
   claude.headers = [header('x-app', 'set-if-missing', 'cli'), header('anthropic-version', 'set-if-missing', '2023-06-01')];
   // These empty-value rules apply to third-party Messages inference only.
@@ -218,7 +228,9 @@ export function builtinTemplates() {
   for (const [name, value] of Object.entries(messagesHeaders)) {
     claude2.headers.push({ ...header(name, 'set-if-empty', value, 'third-party'), operations: ['messages'] });
   }
-  return [codex, claude, claude2, custom];
+  // Gemini-native persona: OAuth content requests carry only the UA, no Client-Metadata.
+  const antigravity = make('builtin.antigravity', 'Antigravity CLI', 'gemini', 'antigravity-ua', ANTIGRAVITY_VERSION, 'antigravity/cli/{{client.version}} (aidev_client; os_type=windows; arch=amd64)');
+  return [codex, codex2, claude, claude2, custom, antigravity];
 }
 
 const hash = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -230,6 +242,7 @@ function uuid(...parts) {
 function nativeCaller(detector, headers) {
   const ua = (headers.get('user-agent') ?? '').trim().toLowerCase();
   if (detector === 'claude-ua') return /^claude-cli\/\d+\.\d+\.\d+/.test(ua);
+  if (detector === 'antigravity-ua') return /^antigravity\/(?:cli|hub)\/\d+\.\d+\.\d+/.test(ua);
   if (detector !== 'codex-ua') return false;
   const slash = ua.indexOf('/');
   if (slash < 0 || !/^\d+\.\d+\.\d+/.test(ua.slice(slash + 1).split(/[ (]/)[0])) return false;
@@ -356,7 +369,9 @@ function render(value, variables) {
 export async function transformRequest({ template, protocol, operation, input, init = {}, context = {} }) {
   if (!Object.hasOwn(OPERATIONS, protocol) || !OPERATIONS[protocol].includes(operation)) throw error('operation', 'Protocol and operation do not match');
   const t = template == null ? null : validateTemplate(template);
-  if (t && (!t.protocols.includes(protocol) || !t.operations.includes(operation))) throw error('template', 'Template does not match protocol and operation');
+  // Templates are not pinned to their declared protocols: protocol-specific body rules below are gated per protocol,
+  // headers and parameter rules are protocol-neutral, so an undeclared protocol only applies the shared parts.
+  const crossProtocol = Boolean(t && (!t.protocols.includes(protocol) || !t.operations.includes(operation)));
   const original = new Headers(input instanceof Request ? input.headers : undefined);
   new Headers(init.headers).forEach((value, name) => original.set(name, value));
   const headers = new Headers(original);
@@ -367,6 +382,7 @@ export async function transformRequest({ template, protocol, operation, input, i
   const hostSession = typeof context.sessionID === 'string' && context.sessionID.trim() ? context.sessionID : undefined;
   const summary = { templateId: t?.id ?? null, revision: t?.revision ?? null, callerIdentity: native ? 'native' : visibleUA ? 'third-party' : 'unknown', sourceAvailability: { userAgent: visibleUA ? 'available' : 'unknown', session: hostSession ? 'host' : sessionHeader ? 'inbound' : 'unknown', credentialScope: context.credentialScope ? 'available' : 'unknown' }, changes: [] };
   const change = (path, rule, action) => summary.changes.push({ path, rule, action });
+  if (crossProtocol) change('template', 'cross-protocol', 'apply');
   const set = (name, value, rule) => {
     if (headers.get(name) !== value) { headers.set(name, value); change(`headers.${name}`, rule, 'set'); }
   };

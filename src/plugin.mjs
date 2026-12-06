@@ -40,7 +40,8 @@ export async function createPlugin(input, rawOptions, dependencies = {}) {
   const options = pluginOptions(rawOptions);
   const store = dependencies.store ?? createProfileStore(resolveProfilePath({ configPath: options.profileFile }));
   const startSetup = dependencies.startSetup ?? startSetupServer;
-  const accountManager = dependencies.accountManager ?? createAccountManager({ path: join(dirname(store.path), 'accounts.json'), fetchImpl: dependencies.accountFetch ?? globalThis.fetch });
+  // Without an injected fetch the site client picks one that honors per-account proxies on Node too.
+  const accountManager = dependencies.accountManager ?? createAccountManager({ path: join(dirname(store.path), 'accounts.json'), fetchImpl: dependencies.accountFetch });
   const seed = optionProfile(options);
   if (input?.magpie) {
     const startScheduler = dependencies.startScheduler ?? ensureCheckinScheduler;

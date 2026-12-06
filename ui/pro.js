@@ -205,9 +205,18 @@ export function connectionHostView(state = {}, connection = {}) {
   const provider = dedicatedProviders && connection.independent && connection.siteId && !dedicatedProviders.has(configuredProvider) ? 'ua-pro' : configuredProvider
   const host = state.runtime?.connections?.find(item => item.connectionId === connection.id)
   if (connection.enabled === false) return { label: '连接已停用', detail: `${provider} · 此连接不参与模型请求` }
-  if (state.runtime?.mode !== 'host') return { label: '仅本地保存，未同步到宿主', detail: `在 Magpie 打开 UA PRO 管理并同步后，连接位于 ${configuredProvider} 的账号列表` }
-  if (host?.status === 'registered') return { label: '已注册到宿主', detail: `Magpie 供应商 ${host.provider || provider} · 账号 ${connection.name || host.account}；无需重启插件` }
+  if (state.runtime?.mode !== 'host') return { label: '宿主状态未核验', detail: '独立工具只能看到本地连接。请从 Magpie 打开 UA PRO 管理，核对宿主账号记录。' }
+  if (host?.status === 'registered') {
+    const actual = host.provider || provider
+    const site = actual === configuredProvider && connection.siteId ? connection.siteId : actual.slice('ua-pro-'.length)
+    const supplier = actual === 'ua-pro' ? 'UA PRO' : `UA PRO · ${site}`
+    const entry = state.runtime.hostAccounts?.find(item => item.account === host.account && item.connectionId === connection.id)
+    const name = entry?.name || connection.name || host.account
+    return { label: '宿主账号已注册', detail: `Magpie：${supplier}（${actual}） → 账号 → ${name}。已核对账号记录，未核验供应商在列表中是否可见。` }
+  }
   if (host?.status === 'reload-required') return { label: '宿主尚未确认', detail: host.message || `供应商 ${host.provider || provider} 尚未确认注册；请使用“同步到宿主”重试。` }
+  // Native host Keys are never stored here, so the sync button cannot bring these back.
+  if (connection.auth?.source === 'host' && ['signed-out', 'unregistered'].includes(host?.status)) return { label: '宿主账号已失效', detail: host.message || '原生 Key 只保存在宿主，同步无法恢复；请在 Magpie 重新登录该账号，或删除这个连接' }
   if (host?.status === 'signed-out') return { label: '宿主账号已移除', detail: `本地连接和模板保留；点击“同步到宿主”重新启用 ${host.provider || configuredProvider}，原生账号需重新登录` }
   if (host?.status === 'legacy') return { label: '旧站点账号待恢复', detail: host.message || `请在概览核对并恢复到 ${configuredProvider}` }
   return { label: host?.status === 'conflict' ? '账号冲突，未覆盖' : '尚未同步到宿主', detail: host?.message || `点击“同步到宿主”注册到 ${provider} 的账号列表` }
@@ -271,7 +280,7 @@ export function hostAccountSummary(state = {}) {
 }
 export function connectionSaveMessage(result = {}) {
   if (result.message) return result.message
-  if (result.registration === 'registered') return `连接已保存并注册到宿主 ${result.host?.provider || 'UA PRO'}；无需重启插件`
+  if (result.registration === 'registered') return `连接已保存；账号记录已写入宿主 ${result.host?.provider || 'UA PRO'}，仍需“同步并返回 Magpie”完成供应商显示恢复`
   if (result.registration === 'pending-reload') return '连接已保存，宿主尚未确认；请使用“同步到宿主”重试'
   return '连接已保存到本地；测试成功不代表已同步，请在 Magpie 打开 UA PRO 管理并同步到宿主'
 }
@@ -331,7 +340,7 @@ export function sessionRows(session) {
 }
 const FIELD_TARGETS = {
   'connections/save': { name: 'conn-name', baseURL: 'conn-base', auth: 'conn-auth-mode', protocol: 'conn-protocol', models: 'conn-models', modelProtocols: 'conn-model-protocols', apiPaths: 'conn-protocol', siteId: 'conn-site', independent: 'conn-independent', enabled: 'conn-enabled', newApiAccountId: 'conn-site-account', binding: 'conn-binding' },
-  'connection-accounts/save': { name: 'ca-name', siteUrl: 'ca-site', siteType: 'ca-site-type', checkinProtocol: 'ca-checkin-protocol', userId: 'ca-user-id', username: 'ca-username', authMode: 'ca-auth-mode', accessToken: 'ca-credential', cookie: 'ca-credential', password: 'ca-password' },
+  'connection-accounts/save': { name: 'ca-name', siteUrl: 'ca-site', siteType: 'ca-site-type', checkinProtocol: 'ca-checkin-protocol', proxyUrl: 'ca-proxy', userId: 'ca-user-id', username: 'ca-username', authMode: 'ca-auth-mode', accessToken: 'ca-credential', cookie: 'ca-credential', password: 'ca-password' },
   'templates/save': { name: 'tpl-name' },
 }
 /** The form control a server-side field error belongs to, or '' when the form has none. */
@@ -359,7 +368,12 @@ export function toggleSecretVisibility(input, button) {
 
 export function hostSyncConfirmed(result) {
   if (!result || !Array.isArray(result.connections)) return false
-  return result.connections.every(item => ['registered', 'disabled'].includes(item.status))
+  return result.connections.some(item => item?.status === 'registered') && result.connections.every(item => ['registered', 'disabled'].includes(item?.status))
+}
+
+export function hostSyncDetails(result) {
+  return (Array.isArray(result?.connections) ? result.connections : []).filter(item => item && (item.degraded || !['registered', 'disabled'].includes(item.status)))
+    .map(item => `${item.name || item.connectionId || item.account || '未命名账号'}${item.connectionId ? `（${item.connectionId}）` : ''}: ${item.message || item.status || '状态未知'}${item.provider ? `（provider：${item.provider}）` : ''}`).join('；')
 }
 
 export async function syncDraftBeforeHostSync({ draft, save, sync }) {
@@ -455,6 +469,39 @@ async function mount() {
     renderState()
     if (!keepDraft) { dirtyConnection = false; dirtyTemplate = false; dirtyTestSample = false }
   }
+  function showHostSyncResult(result) {
+    const rows = Array.isArray(result?.connections) ? result.connections : []
+    const handoff = result?.handoff
+    const provider = typeof handoff?.provider === 'string' ? handoff.provider : ''
+    const written = rows.filter(item => item?.status === 'registered')
+    const currentRegistered = Boolean(provider.trim()) && written.some(item => item.provider === provider)
+    const submitted = handoff?.state === 'submitted' && currentRegistered && hostSyncConfirmed(result)
+    const details = hostSyncDetails(result)
+    if (!submitted) {
+      const reason = !currentRegistered
+        ? '没有可确认写入当前供应商的账号。'
+        : '服务端未提供有效的当前供应商回交确认（可能无匹配目标、处于独立工具或使用旧版后端）。'
+      const message = `未确认回交 Magpie，页面保留。${reason}${details ? ` ${details}。` : ''}请回 Magpie 核对账号与供应商；此处不代表已完成同步并返回。`
+      showError(message)
+      text('connection-form-status', message)
+      status('未确认回交 Magpie，页面保留')
+      return
+    }
+    // The response is the receipt: authorization ends after it, so do not fetch state or cancel.
+    const main = node('main', undefined, 'empty')
+    main.setAttribute('role', 'status')
+    main.append(node('h1', '账号已写入'), node('p', `已交回 Magpie 处理当前供应商：${provider}。本次管理授权已结束。`))
+    const accounts = node('ul')
+    for (const item of written) accounts.append(node('li', `账号：${item.name || item.account || item.connectionId || '名称未提供'}${item.provider ? ` · 写入 provider：${item.provider}` : ''}`))
+    main.append(accounts, node('p', '账号写入不代表 GUI 中已可见；请回 Magpie 核对当前供应商与账号。'))
+    const otherProviders = [...new Set([
+      ...(Array.isArray(handoff.otherProviders) ? handoff.otherProviders : []),
+      ...rows.map(item => item?.provider),
+    ].filter(value => typeof value === 'string' && value && value !== provider))]
+    if (otherProviders.length) main.append(node('p', `其他 provider 未由当前入口回交，请另行核对：${otherProviders.join('、')}。`))
+    if (details) main.append(node('p', `降级或未完成项请另行核对：${details}`))
+    document.body.replaceChildren(main)
+  }
   async function run(action, payload, complete) {
     if (locked()) return false
     showError(null)
@@ -473,6 +520,11 @@ async function mount() {
       return false
     }
     if (!result.ok) { operation = null; if (!showFormError(action, result)) showError(operationErrorText(result)); status('操作未完成，草稿保留'); return false }
+    if (action === 'connections/sync') {
+      operation = null
+      showHostSyncResult(result.data)
+      return result.data
+    }
     try {
       await refresh()
     } catch (error) {
@@ -488,17 +540,26 @@ async function mount() {
     }
     operation = null
     if (complete) await complete(result.data)
-    status(action === 'test' ? result.data.result?.status === 'passed' ? '测试完成：通过' : '测试完成：未通过，请查看本次原因' : action === 'connections/save' ? connectionSaveMessage(result.data) : action === 'connections/sync' ? result.data.message || '宿主同步完成，请刷新 Magpie 供应商和模型列表' : action === 'routes/apply' ? '模型路由已保存，请在 Magpie 重新获取模型或重载插件' : result.data.activation ? '已保存绑定；等待宿主后续请求确认使用版本' : '操作完成')
+    status(action === 'test' ? result.data.result?.status === 'passed' ? '测试完成：通过' : '测试完成：未通过，请查看本次原因' : action === 'connections/save' ? connectionSaveMessage(result.data) : action === 'routes/apply' ? '模型路由已保存，请在 Magpie 重新获取模型或重载插件' : result.data.activation ? '已保存绑定；等待宿主后续请求确认使用版本' : '操作完成')
     return result.data
   }
   async function recover() {
     if (!pending || loading) return
+    const original = pending
+    const unknownSync = () => text('pro-pending-text', `尚不能确认原同步操作；会话可能已关闭，请回 Magpie 核对账号与当前供应商，不要重复提交。操作标识：${original.id}`)
     try {
-      const response = await fetch(`./api/pro/operations?id=${encodeURIComponent(pending.id)}`, { cache: 'no-store' })
+      const response = await fetch(`./api/pro/operations?id=${encodeURIComponent(original.id)}`, { cache: 'no-store' })
       const result = await response.json()
+      if (pending !== original) return
+      if (!response.ok) throw new Error('原操作查询不可用')
       if (result.state === 'saved') {
+        if (original.action === 'connections/sync') {
+          pending = null; operation = null; setBusy(false); $('pro-pending').hidden = true
+          showHostSyncResult(result.result)
+          return
+        }
         const done = pending.complete
-        if (pending.action === 'connection-accounts/save') {
+        if (original.action === 'connection-accounts/save') {
           await refresh()
           pending = null; setBusy(false); $('pro-pending').hidden = true
           if (done) await done(result.result)
@@ -508,9 +569,14 @@ async function mount() {
         }
         operation = null
         status('已确认原操作完成')
-      } else if (result.state === 'failed') { pending = null; setBusy(false); $('pro-pending').hidden = true; showError(result.error?.error || '原操作已确认失败，可修正后重试') }
+      } else if (result.state === 'failed') { pending = null; operation = null; setBusy(false); $('pro-pending').hidden = true; showError(result.error?.error || '原操作已确认失败，可修正后重试') }
+      else if (original.action === 'connections/sync') unknownSync()
       else text('pro-pending-text', '尚不能确认操作结果；请保留草稿并稍后查询，不重复提交。')
-    } catch { showError('暂时无法查询结果，请稍后重试') }
+    } catch {
+      if (pending !== original) return
+      if (original.action === 'connections/sync') unknownSync()
+      else showError('暂时无法查询结果，请稍后重试')
+    }
   }
   function navigate(next, force = false) {
     next = viewFromHash(next)
@@ -745,6 +811,7 @@ async function mount() {
       siteUrl: $('ca-site').value,
       siteType,
       checkinProtocol: normalizeCheckinProtocol($('ca-checkin-protocol').value),
+      proxyUrl: $('ca-proxy').value,
       userId: $('ca-user-id').value,
       username: $('ca-username').value,
       authMode,
@@ -788,6 +855,7 @@ async function mount() {
     $('ca-site').value = values.siteUrl
     $('ca-site-type').value = values.siteType
     $('ca-checkin-protocol').value = values.checkinProtocol
+    $('ca-proxy').value = values.proxyUrl
     $('ca-user-id').value = ''
     $('ca-auth-mode').value = values.authMode
     $('ca-credential').value = ''
@@ -1383,26 +1451,11 @@ async function mount() {
       try { hasConnectionDraft = connectionDraftFingerprint(connectionDraft(), $('conn-clear-secret').checked) !== connectionBaseline }
       catch { hasConnectionDraft = true }
     }
-    let syncResult
-    const proceed = await syncDraftBeforeHostSync({
+    await syncDraftBeforeHostSync({
       draft: hasConnectionDraft ? connectionDraft() : null,
       save: saveConnectionDraft,
-      sync: async () => {
-        syncResult = await run('connections/sync', {})
-        if (!hostSyncConfirmed(syncResult)) {
-          const failed = (syncResult?.connections ?? []).filter(item => !['registered', 'disabled'].includes(item.status))
-          const details = failed.map(item => `${item.connectionId}: ${item.message || item.status}`).join('；')
-          showError(details ? `宿主同步未全部确认：${details}` : '宿主没有确认同步结果，请重新读取后核对账号列表。')
-          return { connections: [{ status: 'failed' }] }
-        }
-        return syncResult
-      },
+      sync: () => run('connections/sync', {}),
     })
-    if (!proceed) return
-    dirtyConnection = false
-    text('connection-form-state', '已保存')
-    text('connection-form-status', syncResult?.message || '连接已保存并已同步到宿主；已核对宿主账号列表。')
-    status(syncResult?.message || '连接已保存并已同步到宿主；可在概览查看账号与连接对应关系。')
   }
   $('host-sync').addEventListener('click', () => { void syncToHost() })
   $('pro-reload').addEventListener('click', async () => { if (!allowLeave()) return; try { await refresh(false); status('已重新读取') } catch (error) { showError(error) } })
@@ -1422,7 +1475,19 @@ async function mount() {
   $('connection-form').addEventListener('change', updateConnectionDirty)
   for (const toggle of document.querySelectorAll('[data-secret-toggle]')) {
     const id = toggle.dataset.secretToggle
-    toggle.addEventListener('click', () => toggleSecretVisibility($(id), toggle))
+    toggle.addEventListener('click', async () => {
+      const input = $(id)
+      const field = { 'conn-key': 'key', 'conn-value': 'value' }[id]
+      if (field && input.type === 'password' && !input.value && connection?.id) {
+        try {
+          const response = await fetch('./api/pro/connections/secret', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ connectionId: connection.id }) })
+          const result = await response.json().catch(() => ({}))
+          if (!response.ok) input.placeholder = result.error ?? '无法读取已保存的密钥'
+          else if (connection?.id === result.connectionId && !input.value) input.value = result[field] ?? ''
+        } catch { input.placeholder = '无法读取已保存的密钥' }
+      }
+      toggleSecretVisibility(input, toggle)
+    })
   }
   $('conn-auth-mode').addEventListener('change',updateAuthFields)
   $('conn-base').addEventListener('input',()=>{if(!$('connection-form').hidden)renderConnectionAccountOptions()})
@@ -1527,6 +1592,6 @@ async function mount() {
   bindConnectionAccountDialogControls()
   window.addEventListener('beforeunload',event=>{if(isDirty()||locked()){event.preventDefault();event.returnValue=''}})
   // Back/forward and hand-edited hashes go through the same draft guard as the sidebar links.
-  window.addEventListener('hashchange',()=>{if($('pro-shell').dataset.ready==='true'&&viewFromHash(location.hash)!==view)navigate(location.hash)})
+  window.addEventListener('hashchange',()=>{if($('pro-shell')?.dataset.ready==='true'&&viewFromHash(location.hash)!==view)navigate(location.hash)})
   try { await refresh();navigate(location.hash,true);if(location.hash!==`#${view}`)history.replaceState(null,'',`#${view}`);testFields();resetSample();$('pro-shell').dataset.ready='true';status('配置已读取。保存版本与应用连接分别执行。') } catch(error){showError(error);status('无法读取 UA PRO 配置')}
 }

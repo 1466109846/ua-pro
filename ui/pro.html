@@ -34,7 +34,7 @@
     <main class="pro-main" id="pro-main">
       <header class="pro-head">
         <div class="pro-head-text"><h1 id="pro-title">概览</h1><p id="pro-status" role="status">正在读取 UA PRO 状态…</p></div>
-        <div class="pro-head-actions"><button id="host-sync" type="button" class="ghost" hidden>同步到宿主</button><button id="pro-reload" type="button" class="ghost">重新读取</button><button id="pro-close" type="button" class="ghost">完成并关闭</button></div>
+        <div class="pro-head-actions"><button id="host-sync" type="button" class="ghost" title="保存当前连接草稿，同步到宿主并返回 Magpie 处理当前供应商" hidden>同步并返回 Magpie</button><button id="pro-reload" type="button" class="ghost">重新读取</button><button id="pro-close" type="button" class="ghost">完成并关闭</button></div>
       </header>
       <div id="pro-error" class="pro-alert" role="alert" tabindex="-1" hidden></div>
       <div id="pro-pending" class="pro-pending" role="status" hidden>
@@ -78,8 +78,8 @@
                 <p id="conn-host-note" class="hint" hidden>凭据由 Magpie 宿主账号提供，此处不保存 key。</p>
                 <div class="grid2">
                   <label class="field">方式<select id="conn-auth-mode"><option value="api-key">API key（按协议发送）</option><option value="bearer">Authorization: Bearer</option><option value="custom">完整 Authorization 值</option><option value="none">不发送凭据</option></select></label>
-                  <div class="field" id="conn-key-field"><label for="conn-key">Key</label><div class="secret-control"><input id="conn-key" type="password" autocomplete="new-password" spellcheck="false"><button id="conn-key-toggle" class="secret-toggle" type="button" aria-label="显示密钥" aria-pressed="false">显示</button></div></div>
-                  <div class="field" id="conn-value-field" hidden><label for="conn-value">Authorization 值</label><div class="secret-control"><input id="conn-value" type="password" autocomplete="new-password" spellcheck="false"><button id="conn-value-toggle" class="secret-toggle" type="button" aria-label="显示密钥" aria-pressed="false">显示</button></div></div>
+                  <div class="field" id="conn-key-field"><label for="conn-key">Key</label><div class="secret-control"><input id="conn-key" type="password" autocomplete="new-password" spellcheck="false"><button id="conn-key-toggle" class="secret-toggle" data-secret-toggle="conn-key" type="button" aria-label="显示密钥" aria-pressed="false">显示</button></div></div>
+                  <div class="field" id="conn-value-field" hidden><label for="conn-value">Authorization 值</label><div class="secret-control"><input id="conn-value" type="password" autocomplete="new-password" spellcheck="false"><button id="conn-value-toggle" class="secret-toggle" data-secret-toggle="conn-value" type="button" aria-label="显示密钥" aria-pressed="false">显示</button></div></div>
                 </div>
                 <p id="conn-secret-state" class="hint"></p>
                 <label class="check" id="conn-clear-field" hidden><input id="conn-clear-secret" type="checkbox">清除已保存凭据</label>
@@ -113,7 +113,7 @@
                 <label class="check"><input id="conn-enabled" type="checkbox" checked>启用此连接</label>
                 <label class="check"><input id="conn-independent" type="checkbox">作为独立供应商显示（不勾选时，位于 UA PRO 的账号列表）</label>
                 <label class="field" id="conn-site-field">站点 ID<input id="conn-site" maxlength="64" spellcheck="false" placeholder="main"></label>
-                <p class="hint">保存后会立即同步到宿主；若显示在独立供应商列表，可直接选择对应站点。</p>
+                <p class="hint">保存连接后可继续编辑；账号注册不代表 Magpie GUI 已可见。完成后点击“同步并返回 Magpie”，由宿主处理当前供应商，其他供应商或降级项需另行核对。</p>
                 <label class="field" id="conn-site-account-field">余额与签到账号<select id="conn-site-account"><option value="">不绑定签到账号（仅查询 Key 用量）</option></select></label>
                 <div class="row-actions conn-account-open-row"><button id="conn-account-open" type="button" class="ghost" aria-haspopup="dialog">在此添加 Cookie / 令牌（可选）</button></div>
                 <p id="conn-site-account-hint" class="hint">绑定只影响余额与签到，不复制凭据，也不改变模型请求；保存时按站点根地址校验。</p>
@@ -341,13 +341,15 @@
         <label class="field">数字用户 ID<input id="ca-user-id" inputmode="numeric" autocomplete="off" placeholder="NewAPI 必填；AgentRouter 可留空"></label>
       </div>
       <div id="ca-checkin-protocol-field" class="grid2">
-        <label class="field">NewAPI 签到协议<select id="ca-checkin-protocol"><option value="auto" selected>自动（推荐）</option><option value="checkin">标准 New API 月历</option><option value="sign_in">AnyRouter Cookie 签到</option></select></label>
-        <p class="hint" id="ca-checkin-protocol-hint">自动：AnyRouter 官方站点使用 Cookie 签到，需要含 session 的 Cookie；其他地址使用标准 New API 月历签到。</p>
+        <label class="field">NewAPI 签到协议<select id="ca-checkin-protocol"><option value="auto" selected>自动（推荐）</option><option value="checkin">标准 New API 月历</option><option value="sign_in">旧版 AnyRouter Cookie 签到</option></select></label>
+        <p class="hint" id="ca-checkin-protocol-hint">自动：AnyRouter 官方站点使用 nap_ 访问令牌签到；旧版 AnyRouter Cookie 签到需要含 session 的 Cookie；其他地址使用标准 New API 月历签到。</p>
       </div>
       <div class="grid2">
         <label class="field">认证方式<select id="ca-auth-mode"><option value="cookie">Cookie（推荐）</option><option value="token">系统访问令牌</option></select></label>
         <div class="field"><span id="ca-credential-label">Cookie</span><div class="secret-control"><input id="ca-credential" type="password" autocomplete="new-password" spellcheck="false"><button class="secret-toggle" type="button" data-secret-toggle="ca-credential" aria-label="显示密钥" aria-pressed="false">显示</button></div></div>
       </div>
+      <label class="field">代理地址（可选）<input id="ca-proxy" type="url" placeholder="http://127.0.0.1:7890" autocomplete="off" spellcheck="false"></label>
+      <p class="hint">单独保存在 UA PRO 站点账号里，不会更改 Magpie 的供应商代理设置。填写后只影响这个站点账号的余额与签到请求；留空时按宿主代理规则发送。</p>
       <div id="ca-agentrouter-fields" class="grid2" hidden>
         <label class="field">AgentRouter 登录用户名<input id="ca-username" autocomplete="username" spellcheck="false"></label>
         <div class="field"><label for="ca-password">AgentRouter 登录密码</label><div class="secret-control"><input id="ca-password" type="password" autocomplete="new-password" spellcheck="false"><button class="secret-toggle" type="button" data-secret-toggle="ca-password" aria-label="显示密钥" aria-pressed="false">显示</button></div></div>

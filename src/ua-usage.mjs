@@ -9,7 +9,16 @@ export function createUAUsage({ providerId, input = {}, options = {}, accountMan
     if (typeof auth?.metadata?.newApiAccountId === 'string') return { accountId: auth.metadata.newApiAccountId.trim() || null, connection, auth }
     const slot = input.magpie?.account?.(providerId) ?? await resolveAccount?.(auth, connection)
     if (typeof slot === 'string' && Object.hasOwn(options.accountBindings ?? {}, slot)) return { accountId: options.accountBindings[slot], connection, auth }
-    return { accountId: connection.newApiAccountId?.trim() || null, connection, auth }
+    const explicit = connection.newApiAccountId?.trim()
+    if (explicit) return { accountId: explicit, connection, auth }
+    // No binding yet: the host's balance and check-in buttons still work when exactly one
+    // managed account belongs to this connection's site.
+    try {
+      const { accounts = [] } = await accountManager.list()
+      const same = accounts.filter(account => account.enabled !== false && matchesAccountSite(connection.baseURL, account))
+      if (same.length === 1) return { accountId: same[0].id, connection, auth, inferred: true }
+    } catch { /* Listing is optional; fall through to the unbound state. */ }
+    return { accountId: null, connection, auth }
   }
   async function boundAccount(selection) {
     const account = await accountManager.get(selection.accountId)

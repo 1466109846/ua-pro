@@ -49,6 +49,14 @@ export function createUAService({ store, legacyStore, accountManager, readAuth, 
         const usage = await createKeyUsage({ fetchImpl: usageFetch, readAuth })(connection)
         return { connectionId: connection.id, revision: connection.revision, usage, at: new Date().toISOString() }
       }
+      if (action === 'connections/secret') {
+        // Loopback-only management page: the owner may view a stored credential on explicit request.
+        const snapshot = await store.snapshot({ secrets: true })
+        const connection = snapshot.connections.find(item => item.id === data.connectionId)
+        if (!connection) throw failure('连接不存在', 404)
+        if (connection.auth?.source !== 'stored') throw failure('此连接的凭据由 Magpie 保存，管理页无法读取', 409)
+        return { connectionId: connection.id, revision: connection.revision, key: connection.auth.key ?? '', value: connection.auth.value ?? '' }
+      }
       if (action === 'connections/models') {
         if (data.confirmNetwork !== true) throw failure('获取模型需要明确确认')
         const connection = await store.prepareConnection(data)
@@ -75,7 +83,7 @@ export function createUAService({ store, legacyStore, accountManager, readAuth, 
       if (action === 'connection-accounts/save') {
         if (!accountManager) throw failure('站点账号管理尚未初始化', 409)
         const raw = data.account
-        const allowed = ['name', 'siteType', 'checkinProtocol', 'siteUrl', 'userId', 'username', 'password', 'authMode', 'accessToken', 'cookie', 'quotaPerUnit', 'unit', 'enabled', 'checkinEnabled', 'schedule']
+        const allowed = ['name', 'siteType', 'checkinProtocol', 'proxyUrl', 'siteUrl', 'userId', 'username', 'password', 'authMode', 'accessToken', 'cookie', 'quotaPerUnit', 'unit', 'enabled', 'checkinEnabled', 'schedule']
         if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(key => !allowed.includes(key))) throw failure('此入口只创建站点账号，请使用账号管理页编辑已有账号')
         if (data.clearSecrets !== undefined && (!Array.isArray(data.clearSecrets) || data.clearSecrets.length)) throw failure('新账号不使用凭据清除标记')
         const root = siteRoot(data.baseURL)

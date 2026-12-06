@@ -10,7 +10,7 @@ const PROTOCOLS = ['anthropic', 'responses', 'chat-completions', 'gemini'];
 const OPERATIONS = ['messages', 'count_tokens', 'responses', 'chat/completions', 'generateContent', 'streamGenerateContent', 'countTokens'];
 const AUTH_MODES = ['api-key', 'bearer', 'custom', 'none'];
 const AUTH_SOURCES = ['stored', 'host'];
-const BUILTIN_IDS = ['builtin.codex', 'builtin.claude-code'];
+const BUILTIN_IDS = ['builtin.codex', 'builtin.claude-code', 'builtin.antigravity'];
 const SEED_CUSTOM_IDS = ['custom.claude-vscode-2316'];
 const PROTECTED_SEED_VERSIONS = new Set(['custom.claude-vscode-2316@1']);
 const STABLE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -124,7 +124,7 @@ function normalizeBinding(raw, autoRefs = DEFAULT_AUTO_RESOLVED) {
     if (!isObject(resolved)) throw fail('auto 绑定版本无效', 400, 'binding');
     const output = {};
     for (const [protocol, ref] of Object.entries(resolved)) {
-      if (!['responses', 'anthropic'].includes(protocol)) throw fail('auto 绑定仅支持 responses 和 anthropic 固定版本', 400, 'binding');
+      if (!['responses', 'anthropic', 'gemini'].includes(protocol)) throw fail('auto 绑定仅支持 responses、anthropic 和 gemini 固定版本', 400, 'binding');
       if (!isObject(ref)) throw fail('auto 绑定版本无效', 400, 'binding');
       onlyKeys(ref, ['id', 'revision'], 'binding');
       if (!isText(ref.id) || !TEMPLATE_ID.test(ref.id.trim())) throw fail('auto 绑定版本无效', 400, 'binding');
@@ -275,7 +275,8 @@ function assertBindingResolvable(state, binding, protocol, { allowArchived = tru
     if (template.archived && !allowArchived) throw fail('已归档模板不能应用', 400, 'binding');
     if (expectedProtocol && !template.protocols.includes(expectedProtocol)) throw fail('模板协议与连接不匹配', 400, 'binding');
   };
-  if (binding.mode === 'template') checkTemplate(binding.id, binding.revision, protocol);
+  // An explicit template binding may serve any protocol; transform gates protocol-specific rules itself.
+  if (binding.mode === 'template') checkTemplate(binding.id, binding.revision);
   else if (binding.mode === 'auto') {
     const entries = Object.entries(binding.resolvedVersions);
     for (const [name, ref] of entries) checkTemplate(ref.id, ref.revision, name);
@@ -717,6 +718,6 @@ function findTemplate(snapshot, ref, protocol) {
   if (!isObject(ref) || !isText(ref.id) || !Number.isInteger(ref.revision)) throw fail('模板版本缺失或损坏，拒绝回退', 400, 'binding');
   const matches = snapshot.templates.filter((item) => item.id === ref.id && item.revision === ref.revision);
   if (matches.length !== 1) throw fail('模板版本缺失或损坏，拒绝回退', 400, 'binding');
-  if (!Array.isArray(matches[0].protocols) || !matches[0].protocols.includes(protocol)) throw fail('模板协议不匹配', 400, 'protocol');
+  if (!Array.isArray(matches[0].protocols) || !matches[0].protocols.length) throw fail('模板版本缺失或损坏，拒绝回退', 400, 'binding');
   return resolvedTemplate(matches[0]);
 }

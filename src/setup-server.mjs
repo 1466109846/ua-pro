@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createConnectionDiagnostics } from './diagnostics.mjs';
 import { CLIENT_PRESETS, DEFAULT_METADATA_TEMPLATES, VARIABLE_DEFINITIONS, redactProfile } from './profile.mjs';
+import { AccountValidationError } from './newapi.mjs';
 
 const application = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const MAX_BODY_BYTES = 256 * 1024;
@@ -25,6 +26,23 @@ function stableJson(value) {
 
 function saveDigest(data) {
   return createHash('sha256').update(stableJson({ profile: data.profile, clearSecrets: data.clearSecrets ?? [] })).digest('hex');
+}
+
+function hostSyncHandoff(result, provider) {
+  const active = result?.connections?.filter(row => row?.status !== 'disabled');
+  if (!active?.length) return { message: '没有启用的连接可同步。' };
+  if (!active.every(row => row?.status === 'registered' && typeof row.provider === 'string' && row.provider &&
+    typeof row.account === 'string' && (row.account === row.provider || row.account.startsWith(`${row.provider}#`)))) {
+    return { message: '宿主账号记录未全部确认，请核对下列连接；管理页仍然打开。' };
+  }
+  const providers = [...new Set(active.map(row => row.provider))];
+  if (!provider || !providers.includes(provider)) {
+    if (providers.includes('ua-pro')) return { message: `账号记录已写入主供应商 ua-pro，但本次管理入口是 ${provider || '独立工具'}；没有触发显示恢复。请在 Magpie 点主 UA PRO 的“加回来”，再从主 UA PRO 打开管理同步。` };
+    return { message: `账号记录已写入 ${providers.join('、') || '宿主'}，但本次管理入口 ${provider || '独立工具'} 没有可交回的账号；请从对应供应商打开管理页核对。` };
+  }
+  const otherProviders = providers.filter(id => id !== provider);
+  return { handoff: { state: 'submitted', provider, accounts: active.filter(item => item.provider === provider).map(item => item.account), otherProviders },
+    message: `已将账号记录交回 Magpie 处理当前供应商 ${provider}。` };
 }
 const ASSETS = {
   '': ['pro.html', 'text/html; charset=utf-8'],
@@ -90,6 +108,8 @@ export async function startSetupServer({
   store,
   accountManager,
   hostBinding,
+  hostSyncProvider = '',
+  beforeHostHandoff,
   uaService,
   // Deprecated proDefault is accepted in the options object but has no effect.
   checkConnection = createConnectionDiagnostics(),
@@ -169,7 +189,7 @@ export async function startSetupServer({
   function complete(result) {
     if (settled) return;
     settled = true;
-    sessionState = result.status === 'managed' ? 'cancelled' : result.status;
+    sessionState = result.hostSync ? 'handed-off' : result.status === 'managed' ? 'cancelled' : result.status;
     clearTimeout(timer);
     if ([...operations.values(), ...proOperations.values()].some((operation) => operation.state === 'saved')) {
       saveRecoveryDeadline = Date.now() + saveRecoveryGraceMs;
@@ -247,6 +267,11 @@ export async function startSetupServer({
           proControllers.get(data.operationId)?.abort();
           return json(response, 200, { cancelled: true });
         }
+        if (action === 'connections/secret') {
+          // Same-origin owner reveal; never stored in the operation replay cache.
+          try { return json(response, 200, await uaService.execute(action, data)); }
+          catch (error) { const status = [404, 409].includes(error.status) ? error.status : 400; return json(response, status, { error: error.message }); }
+        }
         if (saving) return busy(response);
         if (!validOperationId(data.operationId)) return json(response, 400, { error: '请提供有效的操作标识' });
         const signature = createHash('sha256').update(stableJson({ action, data })).digest('hex');
@@ -266,10 +291,29 @@ export async function startSetupServer({
         const blocksSave = action !== 'connections/models';
         if (blocksSave) saving = true;
         try {
-          const result = await uaService.execute(action, data, { signal: controller.signal });
+          let result = await uaService.execute(action, data, { signal: controller.signal });
+          let handoff;
+          if (!settled && action === 'connections/sync' && hostSyncProvider) {
+            const decision = hostSyncHandoff(result, hostSyncProvider);
+            handoff = decision.handoff;
+            if (handoff) await beforeHostHandoff?.(result.connections);
+            result = { ...result, ...decision };
+          }
+          if (settled && handoff) throw Object.assign(new Error('管理会话已结束，账号记录保留；请从 Magpie 重新打开核对。'), { status: 409 });
           operation.state = 'saved';
           operation.result = result;
           if (settled) return ended(response);
+          if (handoff) {
+            const sentOrDisconnected = new Promise(resolve => {
+              response.once('finish', () => resolve());
+              response.once('close', () => resolve());
+            });
+            json(response, 200, result);
+            // Let the sync receipt reach the browser before Magpie's callback closes the server.
+            await sentOrDisconnected
+            complete({ status: 'managed', hostSync: true, provider: handoff.provider, accounts: handoff.accounts });
+            return;
+          }
           return json(response, 200, result);
         } catch (error) {
           operation.state = 'failed';
@@ -368,7 +412,26 @@ export async function startSetupServer({
             hostBinding.changed = true;
             result = { bound: true, selected: hostBinding.selected };
           }
-          else if (accountAction === 'save') result = { account: await accountManager.save(data.account, data.clearSecrets ?? []) };
+          else if (accountAction === 'save') {
+            const raw = { ...data.account };
+            if (data.expectedRevision !== undefined) {
+              if (raw.revision !== undefined && raw.revision !== data.expectedRevision) {
+                throw new AccountValidationError('账号配置已更改，请刷新后重试。', 409);
+              }
+              raw.revision = data.expectedRevision;
+            }
+            const clearSecrets = data.clearSecrets ?? [];
+            const account = await accountManager.save(raw, clearSecrets);
+            const secretChanges = {};
+            for (const secret of ['password', 'accessToken', 'cookie']) {
+              let value = typeof raw[secret] === 'string' ? raw[secret] : '';
+              if (secret !== 'password') value = value.trim();
+              if (secret === 'cookie') value = value.replace(/^cookie:\s*/iu, '');
+              if (value) secretChanges[secret] = 'replaced';
+              else if (clearSecrets.includes(secret)) secretChanges[secret] = 'cleared';
+            }
+            result = { account, secretChanges };
+          }
           else if (accountAction === 'remove') result = await accountManager.remove(data.id);
           else if (data.id) result = { account: await accountManager[accountAction](data.id) };
           else result = await accountManager[`${accountAction}All`]();
@@ -376,7 +439,10 @@ export async function startSetupServer({
           json(response, 200, result);
         } catch (error) {
           const status = [400, 404, 409].includes(error.status) ? error.status : 500;
-          json(response, status, { error: status === 404 ? '账号不存在' : status === 409 ? '账号状态已变更，请刷新后重试' : '账号操作未完成，请检查配置或网络后重试', ...(error.name === 'AccountValidationError' ? { fields: error.fields ?? {} } : {}) });
+          const validation = error.name === 'AccountValidationError';
+          json(response, status, { error: status === 404 ? '账号不存在' : status === 409
+            ? validation ? error.message : '账号状态已变更，请刷新后重试'
+            : '账号操作未完成，请检查配置或网络后重试', ...(validation ? { fields: error.fields ?? {} } : {}) });
         } finally { saving = false; }
         return;
       }

@@ -99,25 +99,25 @@ export function normalizeCheckinProtocol(value) {
   return value === 'checkin' || value === 'sign_in' ? value : 'auto';
 }
 
-/** Auto uses AnyRouter only for the official https://anyrouter.top origin. */
+/** The official AnyRouter origin uses its PAT calendar regardless of compatibility choices. */
 export function effectiveCheckinProtocol(siteType, checkinProtocol, siteUrl) {
   if (siteType === 'agentrouter') return 'login';
   const protocol = normalizeCheckinProtocol(checkinProtocol);
-  if (protocol !== 'auto') return protocol;
   try {
-    return new URL(String(siteUrl ?? '').trim()).origin === 'https://anyrouter.top' ? 'sign_in' : 'checkin';
-  } catch {
-    return 'checkin';
-  }
+    if (new URL(String(siteUrl ?? '').trim()).origin === 'https://anyrouter.top') return 'anyrouter';
+  } catch { /* An unfinished address keeps the selected compatibility protocol. */ }
+  return protocol === 'auto' ? 'checkin' : protocol;
 }
 
 export function checkinProtocolHint({ siteType = 'newapi', checkinProtocol = 'auto', siteUrl = '', authMode = 'cookie' } = {}) {
   if (siteType === 'agentrouter') return '';
   const protocol = normalizeCheckinProtocol(checkinProtocol);
   const effective = effectiveCheckinProtocol(siteType, protocol, siteUrl);
+  if (effective === 'anyrouter') {
+    return '识别为 AnyRouter 官方站点：签到和余额只接受 nap_ 访问令牌（站点 /security 页面创建，勾选 profile:read、wallet:read、wallet:write），认证方式选系统访问令牌；登录 Cookie 和 sk- 模型 key 都不能用。本站按网页月历签到，不受签到协议选项影响；今日已签到时只查询，不重复提交。';
+  }
   if (effective === 'sign_in') {
-    const automatic = protocol === 'auto' ? '自动识别为 AnyRouter 官方站点，' : '';
-    return `${automatic}使用 AnyRouter Cookie 签到，需要含 session 的完整站点登录 Cookie。只保存只读令牌也可以保存账号，签到时后端会提示补充 Cookie。`;
+    return '可用系统访问令牌（个人设置里生成，不是 sk- 模型 key）或含 session 的站点登录 Cookie 签到。';
   }
   const automatic = protocol === 'auto' ? '自动：当前站点使用标准 New API 月历签到。' : '';
   const suffix = authMode === 'token' ? '余额查询令牌只用于只读查询，签到时如需 Cookie 由后端提示补充。' : '';
@@ -126,8 +126,8 @@ export function checkinProtocolHint({ siteType = 'newapi', checkinProtocol = 'au
 
 export function accountValues(account = {}) {
   return {
-    id: account.id, name: account.name ?? '', siteType: account.siteType === 'agentrouter' ? 'agentrouter' : 'newapi',
-    siteUrl: account.siteUrl ?? '', userId: account.userId ?? '', username: account.username ?? '',
+    id: account.id, ...(account.revision ? { revision: account.revision } : {}), name: account.name ?? '', siteType: account.siteType === 'agentrouter' ? 'agentrouter' : 'newapi',
+    siteUrl: account.siteUrl ?? '', proxyUrl: account.proxyUrl ?? '', userId: account.userId ?? '', username: account.username ?? '',
     checkinProtocol: normalizeCheckinProtocol(account.checkinProtocol),
     authMode: account.authMode ?? 'token', accessToken: '', cookie: '', password: '',
     quotaPerUnit: account.quotaPerUnit ?? 500000, unit: account.unit ?? 'USD',
@@ -142,14 +142,14 @@ export function accountValues(account = {}) {
 export function accountPayload(values) {
   const { clearAccessToken, clearCookie, clearPassword, scheduleEnabled = false, scheduleTime = '09:00', scheduleTimeZone = 'UTC', ...raw } = values;
   const siteType = raw.siteType === 'agentrouter' ? 'agentrouter' : 'newapi';
-  const account = { ...raw, siteType, username: String(raw.username ?? '').trim(), quotaPerUnit: Number(raw.quotaPerUnit), schedule: { enabled: scheduleEnabled, time: scheduleTime, timeZone: scheduleTimeZone } };
+  const account = { ...raw, siteType, username: String(raw.username ?? '').trim(), proxyUrl: String(raw.proxyUrl ?? '').trim(), quotaPerUnit: Number(raw.quotaPerUnit), schedule: { enabled: scheduleEnabled, time: scheduleTime, timeZone: scheduleTimeZone } };
   if (siteType === 'newapi') account.checkinProtocol = normalizeCheckinProtocol(raw.checkinProtocol);
   else delete account.checkinProtocol;
   if (!account.password) delete account.password;
   const clearSecrets = [];
-  if (clearAccessToken) { clearSecrets.push('accessToken'); account.accessToken = ''; }
-  if (clearCookie) { clearSecrets.push('cookie'); account.cookie = ''; }
-  if (clearPassword) { clearSecrets.push('password'); account.password = ''; }
+  if (clearAccessToken && !account.accessToken) { clearSecrets.push('accessToken'); account.accessToken = ''; }
+  if (clearCookie && !account.cookie) { clearSecrets.push('cookie'); account.cookie = ''; }
+  if (clearPassword && !account.password) { clearSecrets.push('password'); account.password = ''; }
   if (!account.id) delete account.id;
   return { account, clearSecrets };
 }
@@ -165,19 +165,20 @@ export function accountSummary(account) {
     remaining: amount(snapshot?.remaining), used: amount(snapshot?.used),
     deltaBalance: amount(snapshot?.deltaBalance, true), deltaUsed: amount(snapshot?.deltaUsed, true),
     deltaRequests: snapshot?.deltaRequests == null ? '—' : String(snapshot.deltaRequests),
-    state: !account.enabled ? '已停用' : account.status?.stale ? '缓存读数' : snapshot ? '已更新' : '尚未查询',
+    state: !account.enabled ? '已停用' : account.status?.stale ? (snapshot ? '缓存读数' : '查询失败') : snapshot ? '已更新' : '尚未查询',
     error: account.status?.error ?? '',
     checkin: account.checkin?.state === 'unknown' && account.checkin.lastAttemptAt ? '结果未确认' : labels[account.checkin?.state] ?? account.checkin?.state ?? '尚未签到',
     schedule: !account.schedule?.enabled ? '自动签到未开启' : !account.enabled || !account.checkinEnabled
       ? '自动签到已暂停（账号或签到已停用）' : `每天 ${account.schedule.time} · ${account.schedule.timeZone}`,
+    proxy: account.proxyUrl ? `经代理 ${account.proxyUrl} 访问站点` : '',
     reward: amount(account.checkin?.reward), reset: snapshot?.reset ?? false,
     at: snapshot?.at ? new Date(snapshot.at).toLocaleString('zh-CN') : '—',
   };
 }
 
 export function secretIntent(values = {}, valueKey = 'accessToken', clearKey = 'clearAccessToken', existing = false) {
-  if (values[clearKey]) return 'clear';
   if (typeof values[valueKey] === 'string' && values[valueKey].length > 0) return 'replace';
+  if (values[clearKey]) return 'clear';
   return existing ? 'keep' : 'empty';
 }
 
@@ -194,6 +195,7 @@ export function normalizedAccountDraft(values = {}, secrets = {}) {
     name: text(values.name),
     siteType: values.siteType === 'agentrouter' ? 'agentrouter' : 'newapi',
     siteUrl: text(values.siteUrl),
+    proxyUrl: text(values.proxyUrl),
     userId: text(values.userId),
     username: text(values.username),
     checkinProtocol: values.siteType === 'agentrouter' ? 'auto' : normalizeCheckinProtocol(values.checkinProtocol),
@@ -278,7 +280,18 @@ export async function requestAccountAction(fetcher, action, payload) {
   let data = {};
   let confirmed = true;
   try { data = await response.json(); } catch { data = {}; confirmed = false; }
-  if (!response.ok) return { ok: false, unknown: false, error: data.error || '账号操作未完成', fields: data.fields };
+  if (!data || typeof data !== 'object' || Array.isArray(data)) { data = {}; confirmed = false; }
+  if (!response.ok) {
+    const fields = data.fields && typeof data.fields === 'object' && Object.keys(data.fields).length ? data.fields : undefined;
+    return { ok: false, unknown: false, error: data.error || '账号操作未完成', fields };
+  }
+  if (confirmed && action === 'save') {
+    for (const name of ['accessToken', 'cookie', 'password']) {
+      const replaced = typeof payload?.account?.[name] === 'string' && payload.account[name].length > 0;
+      const cleared = !replaced && payload?.clearSecrets?.includes(name);
+      if ((replaced || cleared) && (data.secretChanges?.[name] !== (replaced ? 'replaced' : 'cleared') || data.account?.secrets?.[name] !== replaced)) confirmed = false;
+    }
+  }
   if (!confirmed) {
     return {
       ok: false, unknown: true,
@@ -292,9 +305,9 @@ export async function initializeAccounts() {
   const get = (id) => document.getElementById(id);
   const editor = get('account-editor');
   const history = get('account-history');
-  const controls = { name: 'account-name', siteType: 'site-type', siteUrl: 'site-url', userId: 'user-id', username: 'agent-username', checkinProtocol: 'checkin-protocol', authMode: 'auth-mode', accessToken: 'access-token', cookie: 'account-cookie', password: 'agent-password', quotaPerUnit: 'quota-per-unit', unit: 'unit', enabled: 'account-enabled', checkinEnabled: 'checkin-enabled', scheduleEnabled: 'schedule-enabled', scheduleTime: 'schedule-time', scheduleTimeZone: 'schedule-timezone', clearAccessToken: 'clear-token', clearCookie: 'clear-cookie', clearPassword: 'clear-password' };
+  const controls = { name: 'account-name', siteType: 'site-type', siteUrl: 'site-url', proxyUrl: 'account-proxy', userId: 'user-id', username: 'agent-username', checkinProtocol: 'checkin-protocol', authMode: 'auth-mode', accessToken: 'access-token', cookie: 'account-cookie', password: 'agent-password', quotaPerUnit: 'quota-per-unit', unit: 'unit', enabled: 'account-enabled', checkinEnabled: 'checkin-enabled', scheduleEnabled: 'schedule-enabled', scheduleTime: 'schedule-time', scheduleTimeZone: 'schedule-timezone', clearAccessToken: 'clear-token', clearCookie: 'clear-cookie', clearPassword: 'clear-password' };
   const checks = new Set(['enabled', 'checkinEnabled', 'scheduleEnabled', 'clearAccessToken', 'clearCookie', 'clearPassword']);
-  const fieldIds = { name: 'account-name', siteUrl: 'site-url', userId: 'user-id', username: 'agent-username',
+  const fieldIds = { name: 'account-name', siteUrl: 'site-url', proxyUrl: 'account-proxy', userId: 'user-id', username: 'agent-username',
     checkinProtocol: 'checkin-protocol',
     authMode: 'auth-mode', accessToken: 'access-token', cookie: 'account-cookie', password: 'agent-password',
     quotaPerUnit: 'quota-per-unit', unit: 'unit',
@@ -350,7 +363,7 @@ export async function initializeAccounts() {
     if (first) { first.scrollIntoView({ block: 'center' }); first.focus({ preventScroll: true }); }
   }
   function fields() {
-    const values = { id: editing?.id };
+    const values = { id: editing?.id, ...(editing?.revision ? { revision: editing.revision } : {}) };
     for (const [key, id] of Object.entries(controls)) values[key] = checks.has(key) ? get(id).checked : get(id).value;
     return values;
   }
@@ -459,6 +472,19 @@ export async function initializeAccounts() {
     get('cookie-field').hidden = get('auth-mode').value !== 'cookie' && !editing?.secrets?.cookie;
     updateCheckinProtocolHint();
   }
+  function secretFields() {
+    for (const [key, inputId, clearId, stateId, label] of [
+      ['accessToken', 'access-token', 'clear-token', 'token-state', '系统访问令牌'],
+      ['cookie', 'account-cookie', 'clear-cookie', 'cookie-state', 'Cookie'],
+      ['password', 'agent-password', 'clear-password', 'agent-password-state', '登录密码'],
+    ]) {
+      const replacing = get(inputId).value.length > 0;
+      if (replacing) get(clearId).checked = false;
+      get(clearId).disabled = replacing;
+      get(stateId).textContent = replacing ? `保存后将使用新${label}` : get(clearId).checked ? `保存后将清除已存${label}`
+        : editing?.secrets?.[key] ? `已保存；留空保留原${label}` : `尚未保存${label}`;
+    }
+  }
   function scheduleFields() {
     get('schedule-settings').hidden = !get('schedule-enabled').checked;
   }
@@ -471,9 +497,7 @@ export async function initializeAccounts() {
       else get(id).value = values[key];
     }
     get('editor-title').textContent = account ? '编辑站点账号' : '添加站点账号';
-    get('token-state').textContent = account?.secrets?.accessToken ? '已保存；留空保留原令牌' : '尚未保存系统访问令牌';
-    get('cookie-state').textContent = account?.secrets?.cookie ? '已保存；留空保留原 Cookie' : '尚未保存 Cookie';
-    get('agent-password-state').textContent = account?.secrets?.password ? '已保存；留空保留原密码' : '尚未保存登录密码';
+    secretFields();
     error('', true);
     clearFieldErrors();
     credentialFields(); scheduleFields();
@@ -510,6 +534,7 @@ export async function initializeAccounts() {
     }
     if (!result.ok) error(result.error);
     await load();
+    if (result.ok && Array.isArray(result.data?.errors) && result.data.errors.length) error(result.data.errors.map(item => item.message).join('；'));
     try {
       if (action === 'refresh' && !id) await refreshConnections();
     } finally {
@@ -601,6 +626,7 @@ export async function initializeAccounts() {
     get('account-list').replaceChildren(...accounts.map((account) => {
       const row = element('tr'); const view = accountSummary(account);
       const identity = element('td'); identity.append(element('strong', account.name), element('div', `${account.siteType === 'agentrouter' ? 'AgentRouter' : 'New API'} · ${account.siteUrl} · ID ${account.userId || (account.siteType === 'agentrouter' ? '登录后确定' : '—')}`, 'detail'), element('span', view.state, `account-state${account.status?.stale ? ' stale' : ''}`));
+      if (view.proxy) identity.append(element('div', view.proxy, 'detail'));
       if (view.error) identity.append(element('div', view.error, 'detail'));
       if (data.binding?.selected === account.id) identity.append(element('span', '已选为当前连接', 'account-state'));
       const remaining = element('td'); remaining.append(element('div', view.remaining, 'primary-value'), element('div', view.at, 'detail'));
@@ -727,9 +753,12 @@ export async function initializeAccounts() {
       target.removeAttribute('aria-errormessage');
       get(`${target.id}-error`)?.remove();
     }
+    const clearPair = { 'access-token': 'clear-token', 'account-cookie': 'clear-cookie', 'agent-password': 'clear-password' }[target?.id];
+    if (clearPair && target.value) get(clearPair).checked = false;
+    secretFields();
     updateEditorDirty();
   });
-  get('account-form').addEventListener('change', updateEditorDirty);
+  get('account-form').addEventListener('change', () => { secretFields(); updateEditorDirty(); });
   editor.addEventListener('cancel', (event) => {
     if (running) {
       event.preventDefault();
@@ -747,6 +776,7 @@ export async function initializeAccounts() {
     editorBaseline = undefined;
     get('access-token').value = '';
     get('account-cookie').value = '';
+    get('agent-password').value = '';
     clearFieldErrors();
     error('', true);
     updateEditorDirty();
@@ -792,6 +822,11 @@ export async function initializeAccounts() {
     if (result.ok) {
       editor.close();
       await load();
+      if (!loadErrorShown) {
+        const password = result.data.secretChanges?.password;
+        get('accounts-status').textContent = password === 'replaced' ? '账号已保存，登录密码已更新。下一次签到将使用新密码。'
+          : password === 'cleared' ? '账号已保存，登录密码已清除。补充密码后才能登录签到。' : '账号已保存。';
+      }
       busy(false);
       return;
     }

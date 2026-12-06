@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, unlink, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, resolve } from 'node:path';
-import { AccountValidationError, createNewApiClient, NewApiError, normalizeAccountConfig, safeNewApiMessage, usesAnyRouterSignIn } from './newapi.mjs';
+import { AccountValidationError, createNewApiClient, isAnyRouterPat, NewApiError, normalizeAccountConfig, safeNewApiMessage, usesAnyRouterSignIn } from './newapi.mjs';
 import { scheduleDate, scheduleOccurrence } from './schedule.mjs';
 
 export { AccountValidationError } from './newapi.mjs';
@@ -16,6 +16,12 @@ const freshCheckin = () => ({ date: null, checkedAt: null, lastAttemptAt: null, 
 const identity = a => JSON.stringify([a.siteUrl, a.siteType, a.userId || `username:${a.username}`]);
 const balanceIdentity = a => JSON.stringify([a.siteUrl, a.userId || `username:${a.username}`]);
 const loginIdentity = a => JSON.stringify([a.siteUrl, a.siteType, a.userId, a.username]);
+// AgentRouter signs in with a password, regardless of the stored balance session.
+const checkinFingerprint = a => createHash('sha256').update(JSON.stringify([
+  a.siteUrl, a.siteType, a.userId,
+  ...(a.siteType === 'agentrouter' ? [a.username, a.password] : [a.authMode, a.authMode === 'token' ? a.accessToken : a.cookie]),
+])).digest('hex');
+const ALIAS_CREDENTIAL_CONFLICT = '同一站点账号的别名使用不同登录凭据，请单独选择账号签到或统一凭据后重试。';
 const missing = () => new AccountValidationError('账号不存在。', 404);
 const own = (state, id) => { const account = state.accounts.find(a => a.id === id); if (!account) throw missing(); return account; };
 const successful = result => ['success', 'already', 'already_checked'].includes(result?.state);
@@ -150,6 +156,9 @@ export function createAccountManager({ path, fetchImpl, now = () => new Date(), 
     return locked(async () => {
       const state = await read();
       const previous = raw.id === undefined ? null : own(state, raw.id);
+      if (previous && raw.revision !== undefined && raw.revision !== previous.revision) {
+        throw new AccountValidationError('账号配置已更改，请刷新后重试。', 409);
+      }
       if (!previous && state.accounts.length >= MAX_ACCOUNTS) throw new AccountValidationError('最多保存 100 个账号。', 409);
       if (config.schedule.enabled && state.accounts.some(account => account !== previous
         && identity(account) === identity(config) && account.schedule.enabled)) {
@@ -163,11 +172,19 @@ export function createAccountManager({ path, fetchImpl, now = () => new Date(), 
         const preserve = secret === 'password' ? sameLogin : sameAccount;
         config[secret] = config[secret] || (!preserve || clearSecrets.includes(secret) ? '' : previous?.[secret] ?? '');
       }
+      // Updating a login password must clear prior check-in state so manual and scheduled runs immediately use it;
+      // replacing a New API credential also clears a same-day failure block without losing confirmed success.
+      const passwordChanged = Boolean(previous && config.password !== previous.password);
+      const credentialReplaced = passwordChanged || Boolean(previous && config.siteType === 'newapi' && (
+        (config.accessToken && config.accessToken !== previous.accessToken) ||
+        (config.cookie && config.cookie !== previous.cookie)
+      ));
+      const keepCheckin = sameLogin && !passwordChanged && (!credentialReplaced || successful(previous.checkin));
       const account = { ...config, id: previous?.id ?? uuid(), revision: randomUUID(),
         snapshot: sameAccount ? previous.snapshot : null,
         history: sameAccount ? previous.history : [],
         status: sameAccount ? previous.status : freshStatus(),
-        checkin: sameLogin ? previous.checkin : freshCheckin() };
+        checkin: keepCheckin ? previous.checkin : freshCheckin() };
       if (typeof account.id !== 'string' || !account.id || state.accounts.some(a => a.id === account.id && a !== previous)) throw new AccountValidationError('无法创建唯一账号 ID。', 409);
       if (previous) state.accounts[state.accounts.indexOf(previous)] = account;
       else state.accounts.push(account);
@@ -260,27 +277,33 @@ export function createAccountManager({ path, fetchImpl, now = () => new Date(), 
       result = { ...checkinResult({ state }, at, captured.schedule.timeZone), message: safeNewApiMessage(error) };
     }
     const capturedIdentity = identity(captured);
+    const fingerprint = checkinFingerprint(captured);
     const updated = await locked(async () => {
       const state = await read(); const initiator = state.accounts.find(a => a.id === captured.id);
-      if (!initiator || initiator.revision !== captured.revision) return false;
-      if (authUpdate?.userId) initiator.userId = authUpdate.userId;
-      if (authUpdate?.cookie) initiator.cookie = authUpdate.cookie;
-      if (authUpdate?.authMode) initiator.authMode = authUpdate.authMode;
-      initiator.checkin = { ...result };
+      if (!initiator || initiator.revision !== captured.revision || identity(initiator) !== capturedIdentity
+        || checkinFingerprint(initiator) !== fingerprint) return [];
+      const written = [];
+      const applyResult = current => {
+        const priorLogin = loginIdentity(current); const priorMode = current.authMode;
+        if (authUpdate?.userId) current.userId = authUpdate.userId;
+        if (authUpdate?.cookie) current.cookie = authUpdate.cookie;
+        if (authUpdate?.authMode && current.authMode === 'token' && !current.accessToken) current.authMode = authUpdate.authMode;
+        // Discovered login fields invalidate an editor opened before authentication.
+        if (loginIdentity(current) !== priorLogin || current.authMode !== priorMode) current.revision = randomUUID();
+        current.checkin = { ...result };
+        written.push({ id: current.id, revision: current.revision });
+      };
+      applyResult(initiator);
       for (const alias of aliases) {
         const current = state.accounts.find(a => a.id === alias.id);
-        if (current && current !== initiator && current.revision === alias.revision && identity(current) === capturedIdentity) {
-          if (authUpdate?.userId) current.userId = authUpdate.userId;
-          if (authUpdate?.cookie) current.cookie = authUpdate.cookie;
-          if (authUpdate?.authMode && current.authMode === 'token' && !current.accessToken) current.authMode = authUpdate.authMode;
-          current.checkin = { ...result };
-        }
+        if (current && current !== initiator && current.revision === alias.revision && identity(current) === capturedIdentity
+          && checkinFingerprint(current) === fingerprint) applyResult(current);
       }
-      await write(state); return true;
+      await write(state); return written;
     });
-    if (updated && successful(result)) {
+    if (successful(result)) {
       // A later refresh failure only marks the balance stale, never changes checkin success.
-      for (const alias of aliases) {
+      for (const alias of updated) {
         try {
           const current = await locked(async () => own(await read(), alias.id));
           if (current.revision === alias.revision) await refresh(alias.id);
@@ -289,7 +312,7 @@ export function createAccountManager({ path, fetchImpl, now = () => new Date(), 
     }
   }
 
-  async function checkin(id, { turnstileToken, expectedRevision } = {}) {
+  async function checkin(id, { turnstileToken, expectedRevision, requireMatchingAliases = false } = {}) {
     const selection = await locked(async () => {
       const state = await read(); const captured = own(state, id);
       if (expectedRevision !== undefined) {
@@ -301,8 +324,18 @@ export function createAccountManager({ path, fetchImpl, now = () => new Date(), 
       if (!captured.enabled || !captured.checkinEnabled) return { skip: publicAccount(captured) };
       // Check the current id/revision before joining; identity, not revision, deduplicates POSTs.
       const requestKey = identity(captured);
-      if (session.checkins.has(requestKey)) return { pending: session.checkins.get(requestKey) };
-      const sameIdentity = state.accounts.filter(a => identity(a) === identity(captured));
+      const fingerprint = checkinFingerprint(captured);
+      const matchingIdentity = state.accounts.filter(a => identity(a) === requestKey);
+      // A batch may have waited for another identity, so recheck before starting or joining any POST.
+      if (requireMatchingAliases && matchingIdentity.some(a => a.enabled && a.checkinEnabled && checkinFingerprint(a) !== fingerprint)) {
+        throw new AccountValidationError(ALIAS_CREDENTIAL_CONFLICT, 409);
+      }
+      const running = session.checkins.get(requestKey);
+      if (running) {
+        if (running.fingerprint !== fingerprint) throw new AccountValidationError('旧凭据的签到仍在进行，请等待结束后手动再签到；本次未发送请求。', 409);
+        return { pending: running.pending };
+      }
+      const sameIdentity = matchingIdentity.filter(a => checkinFingerprint(a) === fingerprint);
       const scheduleDay = localDay(now(), captured.schedule.timeZone);
       if (expectedRevision !== undefined && scheduleDay) {
         // A manual or earlier timer attempt at any result blocks a second automatic POST
@@ -312,7 +345,8 @@ export function createAccountManager({ path, fetchImpl, now = () => new Date(), 
           return { skip: successful(attempted.checkin) ? alreadyResult(captured, attempted) : publicAccount(captured) };
         }
       }
-      const hasCalendar = captured.siteType === 'newapi' && !usesAnyRouterSignIn(captured);
+      // AnyRouter PATs read the site's month calendar, whose day can differ from the schedule zone.
+      const hasCalendar = captured.siteType === 'newapi' && (!usesAnyRouterSignIn(captured) || isAnyRouterPat(captured));
       const authoritative = hasCalendar && api.authoritativeCheckinDay;
       const known = sameIdentity.find(a => successful(a.checkin)
         && (attemptDay(a.checkin, captured.schedule.timeZone) ?? a.checkin.dedupeDay ?? a.checkin.date) === scheduleDay);
@@ -324,9 +358,9 @@ export function createAccountManager({ path, fetchImpl, now = () => new Date(), 
       }
       const aliases = sameIdentity.filter(a => a.enabled && a.checkinEnabled).map(a => ({ id: a.id, revision: a.revision }));
       const pending = performCheckin(structuredClone(captured), aliases, { turnstileToken }).finally(() => {
-        if (session.checkins.get(requestKey) === pending) session.checkins.delete(requestKey);
+        if (session.checkins.get(requestKey)?.pending === pending) session.checkins.delete(requestKey);
       });
-      session.checkins.set(requestKey, pending);
+      session.checkins.set(requestKey, { fingerprint, pending });
       // Do not await network while holding the file transaction queue.
       return { pending };
     });
@@ -343,15 +377,27 @@ export function createAccountManager({ path, fetchImpl, now = () => new Date(), 
     return list();
   }
   async function checkinAll() {
-    const { accounts } = await list();
-    const attempted = new Set();
-    for (const account of accounts.filter(a => a.enabled && a.checkinEnabled)) {
-      const key = identity(account);
-      if (attempted.has(key)) continue;
-      attempted.add(key);
-      try { await checkin(account.id); } catch { /* Continue the explicitly requested batch. */ }
+    const accounts = await locked(async () => (await read()).accounts.filter(a => a.enabled && a.checkinEnabled)
+      .map(a => ({ id: a.id, identity: identity(a), fingerprint: checkinFingerprint(a) })));
+    const groups = new Map();
+    for (const account of accounts) {
+      if (!groups.has(account.identity)) groups.set(account.identity, []);
+      groups.get(account.identity).push(account);
     }
-    return list();
+    const errors = [];
+    for (const aliases of groups.values()) {
+      if (new Set(aliases.map(a => a.fingerprint)).size > 1) {
+        errors.push(...aliases.map(a => ({ id: a.id, message: ALIAS_CREDENTIAL_CONFLICT })));
+        continue;
+      }
+      try { await checkin(aliases[0].id, { requireMatchingAliases: true }); }
+      catch (error) {
+        const message = error instanceof AccountValidationError ? error.message : '签到未完成，请单独选择账号签到后重试。';
+        errors.push(...aliases.map(a => ({ id: a.id, message })));
+      }
+    }
+    const result = await list();
+    return errors.length ? { ...result, errors } : result;
   }
   return { list, get, save, remove, refresh, checkin, refreshAll, checkinAll };
 }

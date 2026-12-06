@@ -6,14 +6,26 @@
   <meta name="color-scheme" content="light dark">
   <title>账号余额与签到 · UA PRO</title>
   <script src="./theme.js"></script>
+  <link rel="stylesheet" href="./pro.css">
   <link rel="stylesheet" href="./accounts.css">
   <link rel="icon" type="image/svg+xml" href="./icon.svg">
 </head>
 <body>
-  <div id="accounts-shell" class="accounts-shell">
-    <header class="accounts-header"><a class="brand" href="./pro"><img class="brand-icon" src="./icon.svg" width="44" height="44" alt=""><span>Magpie<br><strong>UA PRO</strong></span></a><nav aria-label="UA PRO 页面"><a href="./pro">UA PRO</a><a href="./accounts" aria-current="page">余额与签到</a></nav><div class="theme-control"><label for="theme-mode">外观</label><select id="theme-mode" data-theme-control><option value="system">跟随系统</option><option value="dark">夜间模式</option><option value="light">浅色模式</option></select></div><button id="accounts-done" class="secondary" type="button">完成并关闭</button></header>
-    <main class="accounts-main">
-      <div class="accounts-title"><div><h1>每个账号，独立记账</h1><p>管理 New API / AgentRouter 站点余额、累计消耗与签到奖励，不改变现有模型路由。</p></div><button id="account-new" class="primary" type="button">添加账号</button></div>
+  <div id="accounts-shell" class="accounts-shell pro-shell" data-ready="true">
+    <aside class="pro-side">
+      <a class="pro-brand" href="./pro" aria-label="UA PRO 概览"><span class="pro-mark" aria-hidden="true"><img src="./icon.svg" width="40" height="40" alt=""></span><span class="pro-brand-text"><span class="pro-eyebrow">MAGPIE</span><strong>UA PRO</strong></span></a>
+      <nav class="pro-nav" aria-label="UA PRO 分区">
+        <a href="./pro">概览</a>
+        <a href="./pro#connections">连接与模型</a>
+        <a href="./pro#templates">模板库</a>
+        <a href="./pro#tests">测试</a>
+        <a href="./accounts" aria-current="page">余额与签到</a>
+        <a href="./pro#settings">设置</a>
+      </nav>
+      <div class="theme-control"><label for="theme-mode">外观</label><select id="theme-mode" data-theme-control><option value="system">跟随系统</option><option value="dark">夜间模式</option><option value="light">浅色模式</option></select></div>
+    </aside>
+    <main class="pro-main accounts-main">
+      <header class="pro-head"><div class="pro-head-text"><h1>余额与签到</h1><p>管理 New API / AgentRouter 站点余额、累计消耗与签到奖励，不改变现有模型路由。</p></div><div class="pro-head-actions"><button id="account-new" class="primary" type="button">添加账号</button><button id="accounts-done" class="secondary" type="button">完成并关闭</button></div></header>
       <div id="accounts-error" class="accounts-error" role="alert" hidden tabindex="-1"></div>
       <div id="account-totals" class="account-totals" aria-label="按单位汇总站点账号，不含连接 Key 余额"></div>
       <div class="account-toolbar">
@@ -42,7 +54,8 @@
       <div id="account-scroll"><fieldset id="account-fields">
         <div class="field-grid"><div class="field"><label for="account-name">账号名称</label><input id="account-name" required placeholder="便于识别的名称" autocomplete="off"></div><div class="field"><label for="site-type">站点类型</label><select id="site-type"><option value="newapi">NewAPI（Cookie/令牌签到）</option><option value="agentrouter">AgentRouter（登录即签到）</option></select><p class="hint">NewAPI 用 Cookie/令牌签到；AgentRouter 用登录即签到。</p></div></div>
         <div class="field"><label for="site-url">站点地址</label><input id="site-url" type="url" required placeholder="https://你的站点地址" autocomplete="off" spellcheck="false"><p class="hint">填写站点根地址或部署基础路径，不是模型 API 的 /v1 地址。</p></div>
-        <div class="field-grid"><div class="field" id="checkin-protocol-field"><label for="checkin-protocol">NewAPI 签到协议</label><select id="checkin-protocol"><option value="auto" selected>自动（推荐）</option><option value="checkin">标准 New API 月历</option><option value="sign_in">AnyRouter Cookie 签到</option></select><p class="hint" id="checkin-protocol-hint">自动：AnyRouter 官方站点使用 Cookie 签到，需要含 session 的 Cookie；其他地址使用标准 New API 月历签到。</p></div></div>
+        <div class="field"><label for="account-proxy">代理地址（可选）</label><input id="account-proxy" type="url" placeholder="http://127.0.0.1:7890" autocomplete="off" spellcheck="false"><p class="hint">单独保存在 UA PRO 站点账号里，不会更改 Magpie 的供应商代理设置。站点要经代理才能访问时填写，只用于这个账号的余额、签到和登录请求。只支持 HTTP 代理（例如 Clash、v2rayN 的 HTTP 端口），不能带账号密码。留空时，在 Magpie 中按宿主代理规则发送，独立配置工具直连。</p></div>
+        <div class="field-grid"><div class="field" id="checkin-protocol-field"><label for="checkin-protocol">NewAPI 签到协议</label><select id="checkin-protocol"><option value="auto" selected>自动（推荐）</option><option value="checkin">标准 New API 月历</option><option value="sign_in">旧版 AnyRouter Cookie 签到</option></select><p class="hint" id="checkin-protocol-hint">自动：AnyRouter 官方站点使用 nap_ 访问令牌签到；旧版 AnyRouter Cookie 签到需要含 session 的 Cookie；其他地址使用标准 New API 月历签到。</p></div></div>
         <div class="field-grid"><div class="field"><label for="user-id">用户 ID</label><input id="user-id" inputmode="numeric" required placeholder="站点个人资料中的数字 ID"><p class="hint">NewAPI 必填数字 ID；AgentRouter 可留空，由登录结果确定。</p></div><div class="field"><label for="auth-mode">余额查询凭据</label><select id="auth-mode"><option value="token">系统访问令牌</option><option value="cookie">登录 Cookie</option></select><p class="hint">仅用于只读余额查询，不用于 AgentRouter 登录签到。</p></div></div>
         <div id="token-field" class="field"><label for="access-token">系统访问令牌</label><input type="password" id="access-token" autocomplete="new-password" placeholder="不是 sk- 开头的模型调用 key"><div class="secret-meta"><span id="token-state" class="hint">留空保留已有值</span><label class="check-label" for="clear-token"><input type="checkbox" id="clear-token">清除已存令牌</label></div></div>
         <div id="cookie-field" class="field"><label for="account-cookie">登录 Cookie</label><input type="password" id="account-cookie" autocomplete="new-password" placeholder="session=…"><div class="secret-meta"><span id="cookie-state" class="hint">留空保留已有值</span><label class="check-label" for="clear-cookie"><input type="checkbox" id="clear-cookie">清除已存 Cookie</label></div><p class="hint">Cookie 过期后需从自己账号的站点重新获取。含登录凭据，仅保存在本机。</p></div>
