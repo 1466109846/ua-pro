@@ -6,6 +6,9 @@
 
 ### 新增
 
+- 新增内置 **Codex @2**（`builtin.codex@2`，客户端版本基线 `0.159.0`），支持 Responses、Chat Completions 和 Gemini。沿用 Codex UA 与身份头；`openai-beta: responses=experimental` 和 Responses 元数据处理仅作用于 Responses 请求。
+- 新增内置 **AGY / Antigravity CLI @1**（`builtin.antigravity@1`，客户端标识版本 `1.1.22`），用于 Gemini 的 `generateContent`、`streamGenerateContent` 和 `countTokens`。默认保留请求正文，不主动添加 `Client-Metadata`。
+- 新建连接或重新应用“自动”时，Gemini 默认绑定 Antigravity CLI @1；Responses 仍选 Codex @1，Messages 选 Claude Code @2，Chat Completions 保持透传。Codex @2 可在模板版本中显式选择。升级只补入缺少的模板版本，不替换已有连接和模型绑定；旧自动绑定未记录 Gemini 模板时继续透传，重新应用“自动”后才启用 AGY 模板。
 - 站点账号新增可选的 **代理地址**，可在账号编辑页和连接内的「在此添加 Cookie / 令牌」填写。填写 `http://主机:端口` 后，这个账号的余额查询、签到和 AgentRouter 登录都经该 HTTP 代理发送，在 Magpie 和独立配置工具中都生效。留空时，Magpie 中仍按 Magpie 的代理设置发送。只支持 HTTP 代理，不支持 SOCKS、HTTPS 代理和带账号密码的地址。账号列表会标出经代理访问的账号。
 - 代理没有运行、拒绝隧道或返回代理自己的错误页时，提示“经代理访问站点失败”；站点返回的错误仍显示站点原因。直连失败的提示会说明可以填写代理地址。
 
