@@ -196,13 +196,23 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
     if (current.status === 'disabled' || current.status === 'legacy') return current
     if (connection.auth?.source === 'host' && !syncBinding) return current
     const receipt = snapshot.registrations?.[connection.id]
-    const aliases = Object.entries(all).filter(([slot, auth]) => owns(current.provider, slot) && slotProvider(slot) !== current.provider && auth.type === 'api' && auth.key === PREFIX + connection.id && (!auth.metadata?.uaConnectionId || auth.metadata.uaConnectionId === connection.id))
+    const canonicalSiteProvider = providerOf(connection)
+    if (!explicit && current.status === 'signed-out' && receipt?.provider === canonicalSiteProvider) return current
+    const recordedProvider = canonicalProvider(receipt?.provider ?? '')
+    const aliases = Object.entries(all).filter(([slot, auth]) => auth?.type === 'api' && auth.key === PREFIX + connection.id && (!auth.metadata?.uaConnectionId || auth.metadata.uaConnectionId === connection.id) &&
+      slotProvider(slot) !== canonicalSiteProvider && (owns(canonicalSiteProvider, slot) ||
+        receipt?.state === 'registered' && slot === receipt.account && (recordedProvider === 'ua-pro' || recordedProvider.startsWith('ua-pro-')) && owns(recordedProvider, slot) ||
+        connection.independent && slotProvider(slot) === 'ua-pro' && canonicalProvider(auth.metadata?.uaIndependentSite ?? '') === canonicalProvider(connection.siteId)))
     if (!explicit && current.status !== 'registered' && receipt?.state !== 'pending' && !aliases.length) return current
     if (!hostAuthSet) return { ...current, status: 'host-unavailable', message: '请从 Magpie 打开管理页后同步连接' }
-    const canonicalSiteProvider = providerOf(connection)
     const siteProvider = canonicalSiteProvider
     const wasLoaded = host.providers.has(siteProvider)
     await mountSite(connection, siteProvider)
+    if (input.magpie && connection.independent && host.siteProviders.get(siteProvider) !== siteProvider) {
+      return { ...current, status: 'reload-required', message: host.slots.size
+        ? `独立供应商槽位已满（最多 ${host.slots.size} 个）；连接已保存，请减少独立站点并重载插件后同步。本次未更改宿主账号。`
+        : '独立供应商槽位尚未加载；连接已保存，请重载插件后同步。本次未更改宿主账号。' }
+    }
     const mounted = !wasLoaded && host.providers.has(siteProvider)
     all = await auths()
     current = await connectionStatus(connection, all, await store.snapshot({ lifecycle: true }))
@@ -212,9 +222,12 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
       // Normalize each verified slot, preserving its suffix, label and metadata.
       // Preflight every destination before moving any account; never collapse
       // several legacy slots into the deterministic default account.
+      const destinations = new Map()
       for (const [slot, original] of aliases) {
         const destination = current.provider + slot.slice(slotProvider(slot).length)
-        if (all[destination] && !isDeepStrictEqual(all[destination], original)) throw new Error('旧站点恢复目标已被其他凭据占用，未移除原账号')
+        const occupied = destinations.get(destination) ?? all[destination]
+        if (occupied && !isDeepStrictEqual(occupied, original)) throw new Error('旧站点恢复目标已被其他凭据占用，未移除原账号')
+        destinations.set(destination, original)
       }
       for (const [slot, original] of aliases) {
         const destination = current.provider + slot.slice(slotProvider(slot).length)
@@ -255,7 +268,6 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
     target?.updatePresence(await store.snapshot({ lifecycle: true }), await auths())
     if (!host.siteProviders.has(canonicalSiteProvider) && canonicalSiteProvider !== 'ua-pro') host.siteProviders.set(canonicalSiteProvider, 'ua-pro')
     const { message: _previousMessage, ...registered } = current
-    if (connection.independent && current.provider === 'ua-pro') return { ...registered, status: 'registered', degraded: true, message: `独立站点槽位已满（最多 8 个），${connection.siteId} 暂并入 UA PRO 主池；停用其他独立站点并重启宿主后可单独显示` }
     return { ...registered, status: 'registered' }
   }
   const syncConnections = async () => {
@@ -491,8 +503,7 @@ export async function createUAPlugin(input = {}, options = {}, dependencies = {}
               }
               if (!matched) return { type: 'failed', error: `宿主账号 ${slot} 与 WebUI 连接映射不符；账号记录已保留，请重新同步` }
             }
-            // Independent IDs over the host slot limit are registered under ua-pro.
-            // Return that verified target so Magpie's completion restores the right row.
+            // Return only the verified provider so Magpie's completion restores the right row.
             preserveReceipt = true
             return { type: 'success', provider: target }
           }
