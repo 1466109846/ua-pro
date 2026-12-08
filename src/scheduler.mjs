@@ -7,7 +7,10 @@ const schedulers = new Map();
 
 function identityOf(account) {
   const url = new URL(account.siteUrl);
-  return `${url.origin}${url.pathname.replace(/\/+$/, '')}\n${account.userId || `username:${account.username}`}`;
+  const site = `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+  return account.siteType === 'sub2api'
+    ? `${site}\nsub2api:${account.sub2apiTemplate}\nusername:${account.username}`
+    : `${site}\n${account.userId || `username:${account.username}`}`;
 }
 
 export function createCheckinScheduler({

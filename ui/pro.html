@@ -69,61 +69,76 @@
           <div id="connection-panel" class="side-panel" hidden>
             <form id="connection-form" class="panel form-panel" novalidate hidden>
               <div class="panel-head"><h2 id="connection-form-title">添加连接</h2><span id="connection-form-state" class="tag"></span></div>
-              <div class="grid2">
-                <label class="field">显示名<input id="conn-name" maxlength="200" autocomplete="off" required></label>
-                <label class="field">站点地址<input id="conn-base" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://api.example.com"></label>
-              </div>
-              <fieldset class="group">
-                <legend>认证</legend>
-                <p id="conn-host-note" class="hint" hidden>凭据由 Magpie 宿主账号提供，此处不保存 key。</p>
-                <div class="grid2">
-                  <label class="field">方式<select id="conn-auth-mode"><option value="api-key">API key（按协议发送）</option><option value="bearer">Authorization: Bearer</option><option value="custom">完整 Authorization 值</option><option value="none">不发送凭据</option></select></label>
-                  <div class="field" id="conn-key-field"><label for="conn-key">Key</label><div class="secret-control"><input id="conn-key" type="password" autocomplete="new-password" spellcheck="false"><button id="conn-key-toggle" class="secret-toggle" data-secret-toggle="conn-key" type="button" aria-label="显示密钥" aria-pressed="false">显示</button></div></div>
-                  <div class="field" id="conn-value-field" hidden><label for="conn-value">Authorization 值</label><div class="secret-control"><input id="conn-value" type="password" autocomplete="new-password" spellcheck="false"><button id="conn-value-toggle" class="secret-toggle" data-secret-toggle="conn-value" type="button" aria-label="显示密钥" aria-pressed="false">显示</button></div></div>
-                </div>
-                <p id="conn-secret-state" class="hint"></p>
-                <label class="check" id="conn-clear-field" hidden><input id="conn-clear-secret" type="checkbox">清除已保存凭据</label>
-              </fieldset>
-              <fieldset class="group">
-                <legend>协议与模型</legend>
-                <label class="field">默认上游协议<select id="conn-protocol"><option value="auto">自动（按请求协议）</option><option value="anthropic">Messages</option><option value="responses">Responses</option><option value="chat-completions">Chat Completions</option><option value="gemini">Gemini</option></select></label>
-                <div class="model-fetch-actions"><span class="field-label">模型列表</span><div class="row-actions"><button id="conn-model-fetch" type="button" class="ghost">获取模型</button><button id="conn-model-cancel" type="button" class="ghost" hidden>取消获取</button></div></div>
-                <p id="conn-model-status" class="hint" role="status" aria-live="polite">使用上方地址、认证方式和密钥读取模型，无需先保存；不会发送生成请求。</p>
-                <p id="conn-model-proxy-note" class="hint">宿主与独立配置工具的代理设置可能不同，两处获取结果可能不一致。</p>
-                <div id="conn-model-result" class="model-fetch-result" hidden>
-                  <label id="conn-model-options-label" class="field" for="conn-model-options">获取到的模型（可多选）</label><select id="conn-model-options" multiple size="6" aria-describedby="conn-model-status"></select>
-                  <div class="row-actions"><button id="conn-model-all" type="button" class="ghost">全选</button><button id="conn-model-add" type="button" class="primary">追加选中模型</button><button id="conn-model-replace" type="button" class="ghost">替换为选中模型</button></div>
-                  <p class="hint">填入仅修改草稿。读取模型列表成功不代表模型生成已验证。</p>
-                </div>
-                <label class="field">模型（每行一个，可手填）<textarea id="conn-models" rows="4" spellcheck="false" placeholder="获取后选择填入，或手动输入模型 ID"></textarea></label>
-                <label class="field">模型协议覆盖（每行：模型 = 协议）<textarea id="conn-model-protocols" rows="3" spellcheck="false" placeholder="gpt-5-codex = responses"></textarea></label>
-                <details class="more">
-                  <summary>自定义协议根路径</summary>
-                  <p class="hint">只填协议根路径，例如 /v1；不要填具体的 /messages 等请求路径。留空使用默认。</p>
+              <details class="group group-collapsible" open>
+                <summary>基本信息</summary>
+                <div class="group-body">
                   <div class="grid2">
-                    <label class="field">Messages<input data-api-path="anthropic" spellcheck="false" placeholder="/v1"></label>
-                    <label class="field">Responses<input data-api-path="responses" spellcheck="false" placeholder="/v1"></label>
-                    <label class="field">Chat Completions<input data-api-path="chat-completions" spellcheck="false" placeholder="/v1"></label>
-                    <label class="field">Gemini<input data-api-path="gemini" spellcheck="false" placeholder="/v1beta"></label>
+                    <label class="field">显示名<input id="conn-name" maxlength="200" autocomplete="off" required></label>
+                    <label class="field">站点地址<input id="conn-base" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://api.example.com"></label>
                   </div>
-                </details>
-              </fieldset>
-              <fieldset class="group">
-                <legend>站点与绑定</legend>
-                <label class="check"><input id="conn-enabled" type="checkbox" checked>启用此连接</label>
-                <label class="check"><input id="conn-independent" type="checkbox">作为独立供应商显示（不勾选时，位于 UA PRO 的账号列表）</label>
-                <label class="field" id="conn-site-field">站点 ID<input id="conn-site" maxlength="64" spellcheck="false" placeholder="main"></label>
-                <p class="hint">保存连接后可继续编辑；账号注册不代表 Magpie GUI 已可见。完成后点击“同步并返回 Magpie”，由宿主处理当前供应商，其他供应商或降级项需另行核对。</p>
-                <label class="field" id="conn-site-account-field">余额与签到账号<select id="conn-site-account"><option value="">不绑定签到账号（仅查询 Key 用量）</option></select></label>
-                <div class="row-actions conn-account-open-row"><button id="conn-account-open" type="button" class="ghost" aria-haspopup="dialog">在此添加 Cookie / 令牌（可选）</button></div>
-                <p id="conn-site-account-hint" class="hint">绑定只影响余额与签到，不复制凭据，也不改变模型请求；保存时按站点根地址校验。</p>
-                <p class="hint"><a id="conn-accounts-link" href="./accounts">管理签到账号</a>：补 Cookie、用户名或密码等凭据；旧绑定失效时会保留选项并提示重新选择。</p>
-                <label class="field" id="conn-binding-field">初始模板绑定<select id="conn-binding"></select></label>
-                <p id="conn-binding-note" class="hint" hidden>已有连接的模板绑定只能通过“应用模板”更改，保存连接不会改变它。</p>
-              </fieldset>
+                </div>
+              </details>
+              <details class="group group-collapsible" open>
+                <summary>认证</summary>
+                <div class="group-body">
+                  <p id="conn-host-note" class="hint callout" hidden>凭据由 Magpie 宿主账号提供，此处不保存 key。</p>
+                  <div class="grid2">
+                    <label class="field">方式<select id="conn-auth-mode"><option value="api-key">API key（按协议发送）</option><option value="bearer">Authorization: Bearer</option><option value="custom">完整 Authorization 值</option><option value="none">不发送凭据</option></select></label>
+                    <div class="field" id="conn-key-field"><label for="conn-key">Key</label><div class="secret-control"><input id="conn-key" type="password" autocomplete="new-password" spellcheck="false"><button id="conn-key-toggle" class="secret-toggle" data-secret-toggle="conn-key" type="button" aria-label="显示密钥" aria-pressed="false">显示</button></div></div>
+                    <div class="field" id="conn-value-field" hidden><label for="conn-value">Authorization 值</label><div class="secret-control"><input id="conn-value" type="password" autocomplete="new-password" spellcheck="false"><button id="conn-value-toggle" class="secret-toggle" data-secret-toggle="conn-value" type="button" aria-label="显示密钥" aria-pressed="false">显示</button></div></div>
+                  </div>
+                  <p id="conn-secret-state" class="hint"></p>
+                  <label class="check" id="conn-clear-field" hidden><input id="conn-clear-secret" type="checkbox">清除已保存凭据</label>
+                </div>
+              </details>
+              <details class="group group-collapsible">
+                <summary>协议与模型</summary>
+                <div class="group-body">
+                  <label class="field">默认上游协议<select id="conn-protocol"><option value="auto">自动（按请求协议）</option><option value="anthropic">Messages</option><option value="responses">Responses</option><option value="chat-completions">Chat Completions</option><option value="gemini">Gemini</option></select></label>
+                  <div class="model-fetch-actions"><span class="field-label">模型列表</span><div class="row-actions"><button id="conn-model-fetch" type="button" class="ghost">获取模型</button><button id="conn-model-cancel" type="button" class="ghost" hidden>取消获取</button></div></div>
+                  <p id="conn-model-status" class="hint" role="status" aria-live="polite">使用上方地址、认证方式和密钥读取模型，无需先保存；不会发送生成请求。</p>
+                  <p id="conn-model-proxy-note" class="hint">宿主与独立配置工具的代理设置可能不同，两处获取结果可能不一致。</p>
+                  <div id="conn-model-result" class="model-fetch-result" hidden>
+                    <label id="conn-model-options-label" class="field" for="conn-model-options">获取到的模型（可多选）</label><select id="conn-model-options" multiple size="6" aria-describedby="conn-model-status"></select>
+                    <div class="row-actions"><button id="conn-model-all" type="button" class="ghost">全选</button><button id="conn-model-add" type="button" class="primary">追加选中模型</button><button id="conn-model-replace" type="button" class="ghost">替换为选中模型</button></div>
+                    <p class="hint">填入仅修改草稿。读取模型列表成功不代表模型生成已验证。</p>
+                  </div>
+                  <label class="field">模型（每行一个，可手填）<textarea id="conn-models" rows="4" spellcheck="false" placeholder="获取后选择填入，或手动输入模型 ID"></textarea></label>
+                  <label class="field">模型协议覆盖（每行：模型 = 协议）<textarea id="conn-model-protocols" rows="3" spellcheck="false" placeholder="gpt-5-codex = responses"></textarea></label>
+                  <details class="more">
+                    <summary>自定义协议根路径</summary>
+                    <p class="hint">只填协议根路径，例如 /v1；不要填具体的 /messages 等请求路径。留空使用默认。</p>
+                    <div class="grid2">
+                      <label class="field">Messages<input data-api-path="anthropic" spellcheck="false" placeholder="/v1"></label>
+                      <label class="field">Responses<input data-api-path="responses" spellcheck="false" placeholder="/v1"></label>
+                      <label class="field">Chat Completions<input data-api-path="chat-completions" spellcheck="false" placeholder="/v1"></label>
+                      <label class="field">Gemini<input data-api-path="gemini" spellcheck="false" placeholder="/v1beta"></label>
+                    </div>
+                  </details>
+                </div>
+              </details>
+              <details class="group group-collapsible">
+                <summary>站点与绑定</summary>
+                <div class="group-body">
+                  <label class="check"><input id="conn-enabled" type="checkbox" checked>启用此连接</label>
+                  <label class="check"><input id="conn-independent" type="checkbox">作为独立供应商显示（不勾选时，位于 UA PRO 的账号列表）</label>
+                  <div class="conditional-block" id="conn-site-field-block">
+                    <label class="field" id="conn-site-field">站点 ID<input id="conn-site" maxlength="64" spellcheck="false" placeholder="main"></label>
+                  </div>
+                  <p class="hint">保存连接后可继续编辑；账号注册不代表 Magpie GUI 已可见。完成后点击“同步并返回 Magpie”，由宿主处理当前供应商，其他供应商或降级项需另行核对。</p>
+                  <label class="field" id="conn-site-account-field">余额与签到账号<select id="conn-site-account"><option value="">不绑定签到账号（仅查询 Key 用量）</option></select></label>
+                  <div class="row-actions conn-account-open-row"><button id="conn-account-open" type="button" class="ghost" aria-haspopup="dialog">在此添加 Cookie / 令牌（可选）</button></div>
+                  <p id="conn-site-account-hint" class="hint">绑定只影响余额与签到，不复制凭据，也不改变模型请求；保存时按站点根地址校验。</p>
+                  <p class="hint"><a id="conn-accounts-link" href="./accounts">管理签到账号</a>：补 Cookie、用户名或密码等凭据；旧绑定失效时会保留选项并提示重新选择。</p>
+                  <label class="field" id="conn-binding-field">初始模板绑定<select id="conn-binding"></select></label>
+                  <p id="conn-binding-note" class="hint" hidden>已有连接的模板绑定只能通过“应用模板”更改，保存连接不会改变它。</p>
+                </div>
+              </details>
               <p id="connection-form-error" class="form-error" role="alert"></p>
-              <p id="connection-form-status" class="form-status" role="status" aria-live="polite"></p>
-              <div class="form-actions"><button id="connection-remove" type="button" class="danger" hidden>删除连接</button><span class="spacer"></span><button id="connection-cancel" type="button" class="ghost">取消</button><button id="connection-save" type="submit" class="primary">保存连接</button></div>
+              <div class="form-actions sticky-actions">
+                <p id="connection-form-status" class="form-status form-feedback" role="status" aria-live="polite"></p>
+                <button id="connection-remove" type="button" class="danger" hidden>删除连接</button><span class="spacer"></span><button id="connection-cancel" type="button" class="ghost">取消</button><button id="connection-save" type="submit" class="primary">保存连接</button>
+              </div>
             </form>
 
             <form id="binding-form" class="panel form-panel" novalidate hidden>
@@ -190,7 +205,7 @@
               <fieldset class="group wide">
                 <legend>请求头</legend>
                 <p class="hint">动作：覆盖、仅缺失补充、缺失或空补充、删除、保留。认证头与传输控制头由宿主最后处理，模板不能设置。</p>
-                <div class="hdr-scroll"><table id="tpl-headers" class="hdr-table">
+                <div class="hdr-scroll wrap-values"><table id="tpl-headers" class="hdr-table">
                   <colgroup><col class="c-on"><col class="c-name"><col class="c-action"><col class="c-value"><col class="c-when"><col class="c-ops"><col class="c-row"></colgroup>
                   <thead><tr><th scope="col">启用</th><th scope="col">名称</th><th scope="col">动作</th><th scope="col">值</th><th scope="col">条件</th><th scope="col">限定操作</th><th scope="col"><span class="sr-only">行操作</span></th></tr></thead>
                   <tbody></tbody>
@@ -230,8 +245,10 @@
               </fieldset>
             </div>
             <aside class="tpl-preview" aria-label="有效规则">
-              <h3>相对基线的变化</h3>
-              <div id="tpl-changes" class="diff-list"></div>
+              <details class="diff-summary" id="tpl-diff-summary">
+                <summary><h3 style="margin:0;">相对基线的变化</h3><span id="tpl-diff-count" class="diff-count">0</span></summary>
+                <div id="tpl-changes" class="diff-list"></div>
+              </details>
               <h3>有效规则（请求头值已脱敏）</h3>
               <pre id="tpl-json" class="code-block"></pre>
             </aside>
@@ -337,24 +354,33 @@
         <label class="field">站点地址（只读）<input id="ca-site" readonly></label>
       </div>
       <div class="grid2">
-        <label class="field">站点类型<select id="ca-site-type"><option value="newapi">NewAPI</option><option value="agentrouter">AgentRouter</option></select></label>
-        <label class="field">数字用户 ID<input id="ca-user-id" inputmode="numeric" autocomplete="off" placeholder="NewAPI 必填；AgentRouter 可留空"></label>
+        <label class="field">站点类型<select id="ca-site-type"><option value="newapi">NewAPI</option><option value="agentrouter">AgentRouter</option><option value="sub2api">Sub2API（余额与签到）</option></select></label>
+        <label class="field" id="ca-user-id-field">数字用户 ID<input id="ca-user-id" inputmode="numeric" autocomplete="off" placeholder="NewAPI 必填；AgentRouter 可留空"></label>
+      </div>
+      <div id="ca-sub2api-fields" hidden>
+        <label class="field">Sub2API 签到模板<select id="ca-sub2api-template"><option value="panel">Panel（如 Xingchi）</option><option value="custom">Custom（如 ChatflowsAI / OmniAI）</option><option value="redeem">Redeem（如 Apifuli / Apikey Casa）</option></select></label>
+        <p class="hint" id="ca-sub2api-template-hint">Panel · /api/v1/user/checkin（如 Xingchi）</p>
+        <label class="field">网站登录地址（可选）<input id="ca-sub2api-login-url" type="url" autocomplete="off" spellcheck="false" placeholder="你自己站点的网站登录页"></label>
+        <label class="field">余额接口<select id="ca-sub2api-balance-path"><option value="auto" selected>自动识别（推荐）</option><option value="/api/v1/user/profile">/api/v1/user/profile</option><option value="/api/v1/auth/me">/api/v1/auth/me</option><option value="/api/v1/users/profile">/api/v1/users/profile</option></select></label>
+        <p class="hint">上方地址是此连接的 API 根地址；网站登录地址仅作提示，此页不会通过浏览器获取凭据。需使用不同 API 根地址时，请到“余额与签到”添加账号。</p>
       </div>
       <div id="ca-checkin-protocol-field" class="grid2">
         <label class="field">NewAPI 签到协议<select id="ca-checkin-protocol"><option value="auto" selected>自动（推荐）</option><option value="checkin">标准 New API 月历</option><option value="sign_in">旧版 AnyRouter Cookie 签到</option></select></label>
         <p class="hint" id="ca-checkin-protocol-hint">自动：AnyRouter 官方站点使用 nap_ 访问令牌签到；旧版 AnyRouter Cookie 签到需要含 session 的 Cookie；其他地址使用标准 New API 月历签到。</p>
       </div>
+      <label class="field" id="ca-username-field" hidden><span id="ca-username-label">AgentRouter 登录用户名</span><input id="ca-username" autocomplete="username" spellcheck="false"></label>
       <div class="grid2">
-        <label class="field">认证方式<select id="ca-auth-mode"><option value="cookie">Cookie（推荐）</option><option value="token">系统访问令牌</option></select></label>
-        <div class="field"><span id="ca-credential-label">Cookie</span><div class="secret-control"><input id="ca-credential" type="password" autocomplete="new-password" spellcheck="false"><button class="secret-toggle" type="button" data-secret-toggle="ca-credential" aria-label="显示密钥" aria-pressed="false">显示</button></div></div>
+        <label class="field" id="ca-auth-mode-field">认证方式<select id="ca-auth-mode"><option value="cookie">Cookie（推荐）</option><option value="token">系统访问令牌</option></select></label>
+        <div class="field"><label id="ca-credential-label" for="ca-credential">Cookie</label><div class="secret-control"><input id="ca-credential" type="password" autocomplete="new-password" spellcheck="false"><button class="secret-toggle" type="button" data-secret-toggle="ca-credential" aria-label="显示密钥" aria-pressed="false">显示</button></div></div>
       </div>
+      <p id="ca-sub2api-token-hint" class="hint" hidden>使用自己站点登录后 localStorage 中的 auth_token（Web Token），不是模型 API key；邮箱或登录名用于区分不同账号。</p>
+      <div class="field" id="ca-refresh-token-field" hidden><label for="ca-refresh-token">Refresh Token（可选）</label><div class="secret-control"><input id="ca-refresh-token" type="password" autocomplete="new-password" spellcheck="false" placeholder="自己站点 localStorage 中的 refresh_token"><button class="secret-toggle" type="button" data-secret-toggle="ca-refresh-token" aria-label="显示密钥" aria-pressed="false">显示</button></div></div>
       <label class="field">代理地址（可选）<input id="ca-proxy" type="url" placeholder="http://127.0.0.1:7890" autocomplete="off" spellcheck="false"></label>
       <p class="hint">单独保存在 UA PRO 站点账号里，不会更改 Magpie 的供应商代理设置。填写后只影响这个站点账号的余额与签到请求；留空时按宿主代理规则发送。</p>
       <div id="ca-agentrouter-fields" class="grid2" hidden>
-        <label class="field">AgentRouter 登录用户名<input id="ca-username" autocomplete="username" spellcheck="false"></label>
         <div class="field"><label for="ca-password">AgentRouter 登录密码</label><div class="secret-control"><input id="ca-password" type="password" autocomplete="new-password" spellcheck="false"><button class="secret-toggle" type="button" data-secret-toggle="ca-password" aria-label="显示密钥" aria-pressed="false">显示</button></div></div>
       </div>
-      <p class="hint">默认启用并允许签到，额度倍率为 500000 quota / USD；定时安排和倍率调整请到“余额与签到”独立页面。创建后只会选入连接草稿，仍需点击“保存连接”才会绑定。</p>
+      <p class="hint" id="ca-defaults-hint">默认启用并允许签到，额度倍率为 500000 quota / USD；定时安排和倍率调整请到“余额与签到”独立页面。创建后只会选入连接草稿，仍需点击“保存连接”才会绑定。</p>
       <p id="conn-account-error" class="form-error" role="alert"></p>
       <div class="form-actions"><button id="ca-recover" type="button" class="ghost" hidden>查询账号保存结果</button><span class="spacer"></span><button id="ca-cancel" type="button" class="ghost">取消</button><button id="ca-save" type="submit" class="primary">仅创建站点账号</button></div>
     </form>

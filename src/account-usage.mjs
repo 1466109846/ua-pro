@@ -4,6 +4,20 @@ const captcha = new Set(['requires_verification', 'verification_required', 'capt
 const amount = value => Number.isFinite(value) ? value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 }) : '—'
 
 export function accountUsage(account) {
+  if (account.siteType === 'sub2api') {
+    const unit = account.unit ?? 'USD'
+    const currency = unit.toLowerCase() === 'usd'
+    const stale = account.status?.stale === true
+    const remaining = account.snapshot?.remaining
+    const known = Number.isFinite(remaining)
+    return {
+      plan: 'Sub2API', user: account.name, signIn: 'kept',
+      ...(known ? { balance: `${currency ? '$' : ''}${amount(remaining)}${currency ? '' : ` ${unit}`}${stale ? '（缓存）' : ''}` } : {}),
+      ...(account.status?.error ? { error: account.status.error } : {}),
+      windows: [{ name: account.name, aside: true, unit: currency ? 'usd' : unit,
+        display: known ? `钱包余额 ${amount(remaining)} ${unit}；用量与请求数未知${stale ? '（缓存）' : ''}${account.status?.error ? `；${account.status.error}` : ''}` : account.status?.error || '尚未读取余额' }],
+    }
+  }
   const snapshot = account.snapshot
   const unit = account.unit ?? 'USD'
   const currency = unit.toLowerCase() === 'usd'

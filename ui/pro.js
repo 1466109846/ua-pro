@@ -1,6 +1,6 @@
 import { createTestPlan, createTestSample, validateTestSample, formatTemplateLabel } from '../lib/ua-test-plan.mjs'
 import { protocolForModel, matchesAccountSite } from '../lib/ua-protocol.mjs'
-import { accountValues, accountPayload, accountFieldErrors, normalizedAccountDraft, accountDraftDirty, normalizeCheckinProtocol, checkinProtocolHint } from './accounts.js'
+import { accountValues, accountPayload, accountFieldErrors, normalizedAccountDraft, accountDraftDirty, normalizeCheckinProtocol, checkinProtocolHint, normalizeSub2apiTemplate, sub2apiTemplateHint, switchAccountSiteType } from './accounts.js'
 
 export const PROTOCOLS = ['anthropic', 'responses', 'chat-completions', 'gemini']
 export const OPERATIONS = { anthropic: ['messages', 'count_tokens'], responses: ['responses'], 'chat-completions': ['chat/completions'], gemini: ['generateContent', 'streamGenerateContent', 'countTokens'] }
@@ -86,7 +86,7 @@ export function connectionAccountValues(connection = {}) {
 export function connectionAccountErrors(values = {}) {
   const errors = { ...accountFieldErrors(values) }
   if (!errors.siteUrl && values.siteUrl && !accountSiteRoot(values.siteUrl)) errors.siteUrl = '请输入不含凭据、查询或片段的 HTTP(S) 站点根地址'
-  if ((values.siteType === 'agentrouter' ? 'agentrouter' : 'newapi') === 'newapi') {
+  if (values.siteType !== 'agentrouter' && values.siteType !== 'sub2api') {
     const token = values.authMode === 'token'
     const credential = token ? values.accessToken : values.cookie
     if (!String(credential ?? '').trim()) {
@@ -340,7 +340,7 @@ export function sessionRows(session) {
 }
 const FIELD_TARGETS = {
   'connections/save': { name: 'conn-name', baseURL: 'conn-base', auth: 'conn-auth-mode', protocol: 'conn-protocol', models: 'conn-models', modelProtocols: 'conn-model-protocols', apiPaths: 'conn-protocol', siteId: 'conn-site', independent: 'conn-independent', enabled: 'conn-enabled', newApiAccountId: 'conn-site-account', binding: 'conn-binding' },
-  'connection-accounts/save': { name: 'ca-name', siteUrl: 'ca-site', siteType: 'ca-site-type', checkinProtocol: 'ca-checkin-protocol', proxyUrl: 'ca-proxy', userId: 'ca-user-id', username: 'ca-username', authMode: 'ca-auth-mode', accessToken: 'ca-credential', cookie: 'ca-credential', password: 'ca-password' },
+  'connection-accounts/save': { name: 'ca-name', siteUrl: 'ca-site', siteType: 'ca-site-type', checkinProtocol: 'ca-checkin-protocol', sub2apiTemplate: 'ca-sub2api-template', sub2apiLoginUrl: 'ca-sub2api-login-url', sub2apiBalancePath: 'ca-sub2api-balance-path', proxyUrl: 'ca-proxy', userId: 'ca-user-id', username: 'ca-username', authMode: 'ca-auth-mode', accessToken: 'ca-credential', refreshToken: 'ca-refresh-token', cookie: 'ca-credential', password: 'ca-password' },
   'templates/save': { name: 'tpl-name' },
 }
 /** The form control a server-side field error belongs to, or '' when the form has none. */
@@ -402,7 +402,7 @@ async function mount() {
   let view = 'overview', loading = false, pending = null, operation = null
   let connection = null, connectionBaseline = '', template = null, templateBaseline = '', templateOrigin = null
   let dirtyConnection = false, dirtyTemplate = false
-  let dirtyConnectionAccount = false, connectionAccountBaseline = null, connectionAccountBaseURL = '', connectionAccountSaving = false
+  let dirtyConnectionAccount = false, connectionAccountBaseline = null, connectionAccountBaseURL = '', connectionAccountSaving = false, connectionAccountSiteType = 'newapi'
   let modelQuery = null, modelQueryReady = false, modelResultShown = false
   let testModelQuery = null, testModels = [], testCatalog = null, testConnectionID = '', testConnectionRevision, testModelManual = false, testSampleBaseline = '', testProtocolExplicit = false
   let testSelectionInitialized = false
@@ -425,6 +425,13 @@ async function mount() {
   function clearFieldErrors(form) {
     for (const control of form?.querySelectorAll('[aria-invalid="true"]') ?? []) control.removeAttribute('aria-invalid')
   }
+  // Validation targets a field that may sit inside a closed <details class="group-collapsible">
+  // (connection form groups default to collapsed). Open every ancestor details so the field is
+  // actually visible before we focus/scroll to it, instead of silently failing to reveal it.
+  function revealFieldGroup(field) {
+    let node = field?.closest('details')
+    while (node) { node.open = true; node = node.parentElement?.closest('details') ?? null }
+  }
   function showFormError(action, result) {
     const target = $(FORM_ERRORS[action])
     if (!target || (target.closest('[hidden]') && !target.closest('dialog[open]'))) return false
@@ -432,6 +439,7 @@ async function mount() {
     clearFieldErrors(form)
     text(target.id, operationErrorText(result))
     const field = $(operationFieldTarget(action, result.fields))
+    revealFieldGroup(field)
     if (field && !field.closest('[hidden]')) { field.setAttribute('aria-invalid', 'true'); field.focus(); field.scrollIntoView({ block: 'center' }) }
     else target.scrollIntoView({ block: 'nearest' })
     return true
@@ -710,6 +718,9 @@ async function mount() {
     text('conn-secret-state', host ? '凭据由 Magpie 保存，不会复制到模板。' : connection?.secrets?.key || connection?.secrets?.value ? '已有凭据；同一目标留空保留。换站需输入新凭据。' : '输入此连接自己的模型凭据。')
     $('conn-clear-field').hidden = !connection || host
   }
+  function syncIndependentField() {
+    $('conn-site-field-block').hidden = !$('conn-independent').checked
+  }
   function resetModelQuery(message = '使用上方地址、认证方式和密钥读取模型，无需先保存；不会发送生成请求。') {
     const previous = modelQuery
     modelQuery = null
@@ -801,9 +812,11 @@ async function mount() {
     return result
   }
   function connectionAccountFormValues() {
-    const base = accountValues({})
-    const siteType = $('ca-site-type').value === 'agentrouter' ? 'agentrouter' : 'newapi'
-    const authMode = $('ca-auth-mode').value === 'token' ? 'token' : 'cookie'
+    const siteType = ['sub2api', 'agentrouter'].includes($('ca-site-type').value) ? $('ca-site-type').value : 'newapi'
+    const sub2api = siteType === 'sub2api'
+    const sub2apiTemplate = normalizeSub2apiTemplate($('ca-sub2api-template').value)
+    const base = accountValues({ siteType, sub2apiTemplate })
+    const authMode = sub2api || $('ca-auth-mode').value === 'token' ? 'token' : 'cookie'
     const credential = $('ca-credential').value
     return {
       ...base,
@@ -811,19 +824,22 @@ async function mount() {
       siteUrl: $('ca-site').value,
       siteType,
       checkinProtocol: normalizeCheckinProtocol($('ca-checkin-protocol').value),
+      sub2apiTemplate,
+      sub2apiLoginUrl: $('ca-sub2api-login-url').value,
+      sub2apiBalancePath: $('ca-sub2api-balance-path').value || 'auto',
       proxyUrl: $('ca-proxy').value,
-      userId: $('ca-user-id').value,
+      userId: sub2api ? '' : $('ca-user-id').value,
       username: $('ca-username').value,
       authMode,
       accessToken: authMode === 'token' ? credential : '',
+      refreshToken: sub2api ? $('ca-refresh-token').value : '',
       cookie: authMode === 'cookie' ? credential : '',
-      password: $('ca-password').value,
+      password: sub2api ? '' : $('ca-password').value,
       enabled: true,
       checkinEnabled: true,
       scheduleEnabled: false,
-      quotaPerUnit: 500000,
-      unit: 'USD',
       clearAccessToken: false,
+      clearRefreshToken: false,
       clearCookie: false,
       clearPassword: false,
     }
@@ -833,39 +849,58 @@ async function mount() {
     dirtyConnectionAccount = accountDraftDirty(connectionAccountBaseline, normalizedAccountDraft(connectionAccountFormValues()))
   }
   function updateConnectionAccountAuth() {
-    text('ca-credential-label', $('ca-auth-mode').value === 'token' ? '系统访问令牌' : 'Cookie')
+    const sub2api = $('ca-site-type').value === 'sub2api'
+    text('ca-credential-label', sub2api ? 'Web Token（auth_token）' : $('ca-auth-mode').value === 'token' ? '系统访问令牌' : 'Cookie')
+    $('ca-credential').placeholder = sub2api ? '自己站点的 auth_token，不是模型 API key' : ''
   }
   function updateConnectionCheckinProtocol() {
-    const agent = $('ca-site-type').value === 'agentrouter'
-    $('ca-checkin-protocol-field').hidden = agent
-    text('ca-checkin-protocol-hint', agent ? '' : checkinProtocolHint({
-      siteType: 'newapi',
+    const siteType = $('ca-site-type').value
+    $('ca-checkin-protocol-field').hidden = siteType !== 'newapi'
+    text('ca-checkin-protocol-hint', siteType === 'newapi' ? checkinProtocolHint({
+      siteType,
       checkinProtocol: $('ca-checkin-protocol').value,
       siteUrl: $('ca-site').value,
       authMode: $('ca-auth-mode').value,
-    }))
+    }) : '')
+    text('ca-sub2api-template-hint', sub2apiTemplateHint($('ca-sub2api-template').value))
   }
   function toggleConnectionAccountType() {
-    const agent = $('ca-site-type').value === 'agentrouter'
+    const siteType = $('ca-site-type').value
+    const agent = siteType === 'agentrouter', sub2api = siteType === 'sub2api'
     $('ca-agentrouter-fields').hidden = !agent
+    $('ca-username-field').hidden = !agent && !sub2api
+    text('ca-username-label', sub2api ? 'Sub2API 账号邮箱 / 登录名' : 'AgentRouter 登录用户名')
+    $('ca-username').required = agent || sub2api
+    $('ca-username').placeholder = sub2api ? '用于区分同站点不同账号' : ''
+    $('ca-sub2api-fields').hidden = !sub2api
+    $('ca-user-id-field').hidden = sub2api
+    $('ca-user-id').required = siteType === 'newapi'
+    $('ca-auth-mode-field').hidden = sub2api
+    $('ca-refresh-token-field').hidden = !sub2api
+    $('ca-sub2api-token-hint').hidden = !sub2api
+    if (sub2api) { $('ca-auth-mode').value = 'token'; $('ca-user-id').value = '' }
+    text('ca-defaults-hint', sub2api ? '默认启用余额刷新并允许签到，单位默认 credits（Redeem 为 CNY）。定时安排和显示单位可到“余额与签到”调整。创建后只会选入连接草稿，仍需点击“保存连接”才会绑定。' : '默认启用并允许签到，额度倍率为 500000 quota / USD；定时安排和倍率调整请到“余额与签到”独立页面。创建后只会选入连接草稿，仍需点击“保存连接”才会绑定。')
+    updateConnectionAccountAuth()
     updateConnectionCheckinProtocol()
   }
   function fillConnectionAccountForm(values) {
+    connectionAccountSiteType = values.siteType
     $('ca-name').value = values.name
     $('ca-site').value = values.siteUrl
     $('ca-site-type').value = values.siteType
     $('ca-checkin-protocol').value = values.checkinProtocol
+    $('ca-sub2api-template').value = values.sub2apiTemplate
+    $('ca-sub2api-login-url').value = values.sub2apiLoginUrl
+    $('ca-sub2api-balance-path').value = values.sub2apiBalancePath || 'auto';
     $('ca-proxy').value = values.proxyUrl
-    $('ca-user-id').value = ''
+    $('ca-user-id').value = values.userId
     $('ca-auth-mode').value = values.authMode
-    $('ca-credential').value = ''
-    $('ca-username').value = ''
-    $('ca-password').value = ''
+    clearConnectionAccountSecrets()
+    $('ca-username').value = values.username
     $('ca-recover').hidden = true
     text('conn-account-error', '')
     clearFieldErrors($('conn-account-form'))
     toggleConnectionAccountType()
-    updateConnectionAccountAuth()
   }
   function showConnectionAccountErrors(errors) {
     clearFieldErrors($('conn-account-form'))
@@ -874,6 +909,7 @@ async function mount() {
     const targets = FIELD_TARGETS['connection-accounts/save']
     for (const key of Object.keys(errors)) {
       const control = targets[key] ? $(targets[key]) : null
+      revealFieldGroup(control)
       if (control && !control.closest('[hidden]')) control.setAttribute('aria-invalid', 'true')
     }
     const first = Object.keys(errors).map(key => targets[key] ? $(targets[key]) : null).find(control => control && !control.closest('[hidden]'))
@@ -901,6 +937,7 @@ async function mount() {
   }
   function clearConnectionAccountSecrets() {
     $('ca-credential').value = ''
+    $('ca-refresh-token').value = ''
     $('ca-password').value = ''
   }
   function resetSecretVisibility(ids) {
@@ -971,7 +1008,7 @@ async function mount() {
     })
     $('conn-account-dialog').addEventListener('close', () => {
       clearConnectionAccountSecrets()
-      resetSecretVisibility(['ca-credential', 'ca-password'])
+      resetSecretVisibility(['ca-credential', 'ca-refresh-token', 'ca-password'])
       $('ca-recover').hidden = true
       dirtyConnectionAccount = false
       connectionAccountBaseline = null
@@ -980,9 +1017,9 @@ async function mount() {
     $('conn-account-form').addEventListener('input', () => { text('conn-account-error', ''); updateConnectionAccountDirty() })
     $('conn-account-form').addEventListener('change', () => { text('conn-account-error', ''); updateConnectionAccountDirty() })
     $('ca-site-type').addEventListener('change', () => {
-      $('ca-username').value = ''
-      $('ca-password').value = ''
-      toggleConnectionAccountType()
+      const values = switchAccountSiteType({ ...connectionAccountFormValues(), siteType: connectionAccountSiteType }, $('ca-site-type').value)
+      fillConnectionAccountForm(values)
+      resetSecretVisibility(['ca-credential', 'ca-refresh-token', 'ca-password'])
       updateConnectionAccountDirty()
     })
     $('ca-auth-mode').addEventListener('change', () => {
@@ -992,6 +1029,10 @@ async function mount() {
       updateConnectionAccountDirty()
     })
     $('ca-checkin-protocol').addEventListener('change', () => {
+      updateConnectionCheckinProtocol()
+      updateConnectionAccountDirty()
+    })
+    $('ca-sub2api-template').addEventListener('change', () => {
       updateConnectionCheckinProtocol()
       updateConnectionAccountDirty()
     })
@@ -1051,7 +1092,7 @@ async function mount() {
     renderConnectionAccountOptions(item?.newApiAccountId ?? '')
     for (const control of document.querySelectorAll('[data-api-path]')) control.value = item?.apiPaths?.[control.dataset.apiPath] ?? ''
     $('connection-remove').hidden = !item; $('conn-binding-field').hidden = Boolean(item); $('conn-binding-note').hidden = !item
-    $('conn-binding').value = 'auto'; clearFormFeedback($('connection-form')); text('connection-form-status', ''); updateAuthFields()
+    $('conn-binding').value = 'auto'; clearFormFeedback($('connection-form')); text('connection-form-status', ''); updateAuthFields(); syncIndependentField()
     connectionBaseline = connectionDraftFingerprint(connectionDraft(), $('conn-clear-secret').checked); dirtyConnection = false; text('connection-form-state', '')
     const cachedCatalog = catalogFor(state, item?.id)
     if (cachedCatalog) showModelResult(cachedCatalog)
@@ -1120,6 +1161,7 @@ async function mount() {
       text('tpl-state', dirtyTemplate ? '未保存' : '无修改')
       const changes = differences(templateOrigin ?? template, current)
       $('tpl-changes').replaceChildren(...(changes.length ? changes.map(change => node('div', `${change.action} ${change.path}`, 'diff-line')) : [node('p','与基线相同')]))
+      text('tpl-diff-count', String(changes.length))
       text('tpl-json', JSON.stringify(safeTemplate(current), null, 2))
       $('tpl-save').disabled = template.kind === 'builtin' || locked() || (!dirtyTemplate && Boolean(template.id))
       $('tpl-apply').disabled = !template.id || dirtyTemplate || locked()
@@ -1490,6 +1532,7 @@ async function mount() {
     })
   }
   $('conn-auth-mode').addEventListener('change',updateAuthFields)
+  $('conn-independent').addEventListener('change',syncIndependentField)
   $('conn-base').addEventListener('input',()=>{if(!$('connection-form').hidden)renderConnectionAccountOptions()})
   $('conn-model-fetch').addEventListener('click', () => { void fetchConnectionModels() })
   $('conn-model-cancel').addEventListener('click', () => resetModelQuery('已取消获取，手填内容保留。'))

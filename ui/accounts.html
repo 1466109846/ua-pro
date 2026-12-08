@@ -25,7 +25,7 @@
       <div class="theme-control"><label for="theme-mode">外观</label><select id="theme-mode" data-theme-control><option value="system">跟随系统</option><option value="dark">夜间模式</option><option value="light">浅色模式</option></select></div>
     </aside>
     <main class="pro-main accounts-main">
-      <header class="pro-head"><div class="pro-head-text"><h1>余额与签到</h1><p>管理 New API / AgentRouter 站点余额、累计消耗与签到奖励，不改变现有模型路由。</p></div><div class="pro-head-actions"><button id="account-new" class="primary" type="button">添加账号</button><button id="accounts-done" class="secondary" type="button">完成并关闭</button></div></header>
+      <header class="pro-head"><div class="pro-head-text"><h1>余额与签到</h1><p>管理 New API / AgentRouter / Sub2API 余额与签到，不改变现有模型路由。</p></div><div class="pro-head-actions"><button id="account-new" class="primary" type="button">添加账号</button><button id="accounts-done" class="secondary" type="button">完成并关闭</button></div></header>
       <div id="accounts-error" class="accounts-error" role="alert" hidden tabindex="-1"></div>
       <div id="account-totals" class="account-totals" aria-label="按单位汇总站点账号，不含连接 Key 余额"></div>
       <div class="account-toolbar">
@@ -52,24 +52,51 @@
       <div id="account-form-error" class="accounts-error" role="alert" hidden tabindex="-1"></div>
       <div id="editor-reconciliation" class="reconciliation-summary" role="status" hidden></div>
       <div id="account-scroll"><fieldset id="account-fields">
-        <div class="field-grid"><div class="field"><label for="account-name">账号名称</label><input id="account-name" required placeholder="便于识别的名称" autocomplete="off"></div><div class="field"><label for="site-type">站点类型</label><select id="site-type"><option value="newapi">NewAPI（Cookie/令牌签到）</option><option value="agentrouter">AgentRouter（登录即签到）</option></select><p class="hint">NewAPI 用 Cookie/令牌签到；AgentRouter 用登录即签到。</p></div></div>
-        <div class="field"><label for="site-url">站点地址</label><input id="site-url" type="url" required placeholder="https://你的站点地址" autocomplete="off" spellcheck="false"><p class="hint">填写站点根地址或部署基础路径，不是模型 API 的 /v1 地址。</p></div>
-        <div class="field"><label for="account-proxy">代理地址（可选）</label><input id="account-proxy" type="url" placeholder="http://127.0.0.1:7890" autocomplete="off" spellcheck="false"><p class="hint">单独保存在 UA PRO 站点账号里，不会更改 Magpie 的供应商代理设置。站点要经代理才能访问时填写，只用于这个账号的余额、签到和登录请求。只支持 HTTP 代理（例如 Clash、v2rayN 的 HTTP 端口），不能带账号密码。留空时，在 Magpie 中按宿主代理规则发送，独立配置工具直连。</p></div>
-        <div class="field-grid"><div class="field" id="checkin-protocol-field"><label for="checkin-protocol">NewAPI 签到协议</label><select id="checkin-protocol"><option value="auto" selected>自动（推荐）</option><option value="checkin">标准 New API 月历</option><option value="sign_in">旧版 AnyRouter Cookie 签到</option></select><p class="hint" id="checkin-protocol-hint">自动：AnyRouter 官方站点使用 nap_ 访问令牌签到；旧版 AnyRouter Cookie 签到需要含 session 的 Cookie；其他地址使用标准 New API 月历签到。</p></div></div>
-        <div class="field-grid"><div class="field"><label for="user-id">用户 ID</label><input id="user-id" inputmode="numeric" required placeholder="站点个人资料中的数字 ID"><p class="hint">NewAPI 必填数字 ID；AgentRouter 可留空，由登录结果确定。</p></div><div class="field"><label for="auth-mode">余额查询凭据</label><select id="auth-mode"><option value="token">系统访问令牌</option><option value="cookie">登录 Cookie</option></select><p class="hint">仅用于只读余额查询，不用于 AgentRouter 登录签到。</p></div></div>
-        <div id="token-field" class="field"><label for="access-token">系统访问令牌</label><input type="password" id="access-token" autocomplete="new-password" placeholder="不是 sk- 开头的模型调用 key"><div class="secret-meta"><span id="token-state" class="hint">留空保留已有值</span><label class="check-label" for="clear-token"><input type="checkbox" id="clear-token">清除已存令牌</label></div></div>
-        <div id="cookie-field" class="field"><label for="account-cookie">登录 Cookie</label><input type="password" id="account-cookie" autocomplete="new-password" placeholder="session=…"><div class="secret-meta"><span id="cookie-state" class="hint">留空保留已有值</span><label class="check-label" for="clear-cookie"><input type="checkbox" id="clear-cookie">清除已存 Cookie</label></div><p class="hint">Cookie 过期后需从自己账号的站点重新获取。含登录凭据，仅保存在本机。</p></div>
-        <div id="agentrouter-fields" hidden><div class="field-grid"><div class="field"><label for="agent-username">AgentRouter 登录用户名</label><input id="agent-username" autocomplete="username" placeholder="用于站点登录签到"></div><div class="field"><label for="agent-password">AgentRouter 登录密码</label><input type="password" id="agent-password" autocomplete="new-password"><div class="secret-meta"><span id="agent-password-state" class="hint">尚未保存登录密码</span><label class="check-label" for="clear-password"><input type="checkbox" id="clear-password">清除已存密码</label></div></div></div><p class="hint">用户名和密码只用于向站点 POST api/user/login 完成签到，绝不进入模型请求路径；上方 PAT/Cookie 仍只用于只读余额查询。</p></div>
-        <div class="field-grid"><div class="field"><label for="quota-per-unit">每单位对应 quota</label><input id="quota-per-unit" type="number" min="0.000001" step="any" value="500000"><p class="hint">New API 常见默认 500000；按站点实际设置修改。</p></div><div class="field"><label for="unit">显示单位</label><input id="unit" value="USD" maxlength="20"><p class="hint">仅显示标签，不代表已验证美元汇率。</p></div></div>
-        <div class="account-toggles"><label class="check-label" for="account-enabled"><input id="account-enabled" type="checkbox" checked>启用账号，参与批量刷新</label><label class="check-label" for="checkin-enabled"><input id="checkin-enabled" type="checkbox" checked>允许手动、定时或宿主发起签到</label></div>
-        <section class="account-schedule" aria-label="自动签到时间">
-          <label class="check-label" for="schedule-enabled"><input id="schedule-enabled" type="checkbox">按此页设置定时签到（可选）</label>
-          <div id="schedule-settings" class="field-grid" hidden>
-            <div class="field"><label for="schedule-time">每天几点签到</label><input id="schedule-time" type="time" step="60" value="09:00"></div>
-            <div class="field"><label for="schedule-timezone">按哪个时区</label><input id="schedule-timezone" list="schedule-timezones" autocomplete="off" spellcheck="false" placeholder="Asia/Shanghai"><datalist id="schedule-timezones"><option value="Asia/Shanghai">北京时间</option><option value="Asia/Hong_Kong">香港</option><option value="Asia/Tokyo">东京</option><option value="UTC">世界标准时间</option><option value="America/New_York">纽约</option><option value="America/Los_Angeles">洛杉矶</option><option value="Europe/London">伦敦</option></datalist><p class="hint">默认使用你浏览器的时区，也可填写其他 IANA 时区名称。</p></div>
+        <details class="group group-collapsible" open>
+          <summary>基本信息</summary>
+          <div class="group-body">
+            <div class="field-grid"><div class="field"><label for="account-name">账号名称</label><input id="account-name" required placeholder="便于识别的名称" autocomplete="off"></div><div class="field"><label for="site-type">站点类型</label><select id="site-type"><option value="newapi">NewAPI（Cookie/令牌签到）</option><option value="agentrouter">AgentRouter（登录即签到）</option><option value="sub2api">Sub2API（余额与签到）</option></select><p class="hint">Sub2API 使用自己站点的 Web Token 查询余额与签到。</p></div></div>
+            <div class="field"><label for="site-url">站点 / API 根地址</label><input id="site-url" type="url" required placeholder="https://你的站点地址" autocomplete="off" spellcheck="false"><p class="hint" id="site-url-hint">填写站点根地址或部署基础路径，不是模型 API 的 /v1 地址。</p></div>
+            <div id="sub2api-fields" class="conditional-block" hidden>
+              <div class="field"><label for="sub2api-template">Sub2API 签到模板</label><select id="sub2api-template"><option value="panel">Panel（如 Xingchi）</option><option value="custom">Custom（如 ChatflowsAI / OmniAI）</option><option value="redeem">Redeem（如 Apifuli / Apikey Casa）</option></select><p class="hint" id="sub2api-template-hint">Panel · /api/v1/user/checkin（如 Xingchi）</p></div>
+              <div class="field"><label for="sub2api-login-url">网站登录地址（可选）</label><input id="sub2api-login-url" type="url" autocomplete="off" spellcheck="false" placeholder="你自己站点的网站登录页"><p class="hint">仅作登录页面提示；请自行登录后复制 Token，此页不会打开浏览器获取凭据。</p></div>
+              <div class="field"><label for="sub2api-balance-path">余额接口</label><select id="sub2api-balance-path"><option value="auto" selected>自动识别（推荐）</option><option value="/api/v1/user/profile">/api/v1/user/profile</option><option value="/api/v1/auth/me">/api/v1/auth/me</option><option value="/api/v1/users/profile">/api/v1/users/profile</option></select></div>
+            </div>
+            <div class="field-grid" id="checkin-protocol-field"><div class="field"><label for="checkin-protocol">NewAPI 签到协议</label><select id="checkin-protocol"><option value="auto" selected>自动（推荐）</option><option value="checkin">标准 New API 月历</option><option value="sign_in">旧版 AnyRouter Cookie 签到</option></select><p class="hint" id="checkin-protocol-hint">自动：AnyRouter 官方站点使用 nap_ 访问令牌签到；旧版 AnyRouter Cookie 签到需要含 session 的 Cookie；其他地址使用标准 New API 月历签到。</p></div></div>
+            <div class="field-grid"><div class="field" id="user-id-field"><label for="user-id">用户 ID</label><input id="user-id" inputmode="numeric" required placeholder="站点个人资料中的数字 ID"><p class="hint">NewAPI 必填数字 ID；AgentRouter 可留空，由登录结果确定。</p></div><div class="field" id="auth-mode-field"><label for="auth-mode">余额查询凭据</label><select id="auth-mode"><option value="token">系统访问令牌</option><option value="cookie">登录 Cookie</option></select><p class="hint">仅用于只读余额查询，不用于 AgentRouter 登录签到。</p></div></div>
+            <div id="username-field" class="field conditional-block" hidden><label for="agent-username" id="username-label">AgentRouter 登录用户名</label><input id="agent-username" autocomplete="username" placeholder="用于站点登录签到"></div>
           </div>
-          <p class="hint">此页定时签到可与站内手动签到、宿主签到分别使用；需要 Magpie 插件进程保持运行，但请勿同时启用宿主另一套自动签到。错过时间不补跑，同一天自动尝试一次，失败不自动重试。夏令时跳过的分钟不执行。</p>
-        </section>
+        </details>
+        <details class="group group-collapsible" open>
+          <summary>认证凭据</summary>
+          <div class="group-body">
+            <div class="field" id="token-field"><label for="access-token" id="token-label">系统访问令牌</label><input type="password" id="access-token" autocomplete="new-password" placeholder="不是 sk- 开头的模型调用 key"><div class="secret-meta"><span id="token-state" class="hint">留空保留已有值</span><label class="check-label" for="clear-token"><input type="checkbox" id="clear-token">清除已存令牌</label></div><p id="sub2api-token-hint" class="hint" hidden>Web Token 是你在自己站点登录后 localStorage 中的 auth_token；不是模型 API key。留空保留已存值；明确清除后需补充才能签到。</p></div>
+            <div id="refresh-token-field" class="field conditional-block" hidden><label for="refresh-token">Refresh Token（可选）</label><input type="password" id="refresh-token" autocomplete="new-password" spellcheck="false" placeholder="自己站点 localStorage 中的 refresh_token"><div class="secret-meta"><span id="refresh-token-state" class="hint">尚未保存 Refresh Token</span><label class="check-label" for="clear-refresh-token"><input type="checkbox" id="clear-refresh-token">清除已存 Refresh Token</label></div></div>
+            <div id="cookie-field" class="field"><label for="account-cookie">登录 Cookie</label><input type="password" id="account-cookie" autocomplete="new-password" placeholder="session=…"><div class="secret-meta"><span id="cookie-state" class="hint">留空保留已有值</span><label class="check-label" for="clear-cookie"><input type="checkbox" id="clear-cookie">清除已存 Cookie</label></div><p class="hint">Cookie 过期后需从自己账号的站点重新获取。含登录凭据，仅保存在本机。</p></div>
+            <div id="agentrouter-fields" class="conditional-block" hidden><div class="field"><label for="agent-password">AgentRouter 登录密码</label><input type="password" id="agent-password" autocomplete="new-password"><div class="secret-meta"><span id="agent-password-state" class="hint">尚未保存登录密码</span><label class="check-label" for="clear-password"><input type="checkbox" id="clear-password">清除已存密码</label></div></div><p class="hint">用户名和密码只用于向站点 POST api/user/login 完成签到，绝不进入模型请求路径；上方 PAT/Cookie 仍只用于只读余额查询。</p></div>
+            <div class="field"><label for="account-proxy">代理地址（可选）</label><input id="account-proxy" type="url" placeholder="http://127.0.0.1:7890" autocomplete="off" spellcheck="false"><p class="hint">单独保存在 UA PRO 站点账号里，不会更改 Magpie 的供应商代理设置。站点要经代理才能访问时填写，只用于这个账号的余额、签到和登录请求。只支持 HTTP 代理（例如 Clash、v2rayN 的 HTTP 端口），不能带账号密码。留空时，在 Magpie 中按宿主代理规则发送，独立配置工具直连。</p></div>
+          </div>
+        </details>
+        <details class="group group-collapsible">
+          <summary>额度换算与开关</summary>
+          <div class="group-body">
+            <div class="field-grid" id="quota-per-unit-field"><div class="field"><label for="quota-per-unit">每单位对应 quota</label><input id="quota-per-unit" type="number" min="0.000001" step="any" value="500000"><p class="hint">New API 常见默认 500000；按站点实际设置修改。</p></div><div class="field"><label for="unit">显示单位</label><input id="unit" value="USD" maxlength="20"><p class="hint">仅显示标签，不代表已验证美元汇率。</p></div></div>
+            <div class="account-toggles"><label class="check-label" for="account-enabled"><input id="account-enabled" type="checkbox" checked><span id="account-enabled-label">启用账号，参与批量刷新</span></label><label class="check-label" for="checkin-enabled"><input id="checkin-enabled" type="checkbox" checked>允许手动、定时或宿主发起签到</label></div>
+          </div>
+        </details>
+        <details class="group group-collapsible">
+          <summary>定时签到（可选）</summary>
+          <div class="group-body">
+            <section class="account-schedule" aria-label="自动签到时间">
+              <label class="check-label" for="schedule-enabled"><input id="schedule-enabled" type="checkbox">按此页设置定时签到（可选）</label>
+              <div id="schedule-settings" class="field-grid" hidden>
+                <div class="field"><label for="schedule-time">每天几点签到</label><input id="schedule-time" type="time" step="60" value="09:00"></div>
+                <div class="field"><label for="schedule-timezone">按哪个时区</label><input id="schedule-timezone" list="schedule-timezones" autocomplete="off" spellcheck="false" placeholder="Asia/Shanghai"><datalist id="schedule-timezones"><option value="Asia/Shanghai">北京时间</option><option value="Asia/Hong_Kong">香港</option><option value="Asia/Tokyo">东京</option><option value="UTC">世界标准时间</option><option value="America/New_York">纽约</option><option value="America/Los_Angeles">洛杉矶</option><option value="Europe/London">伦敦</option></datalist><p class="hint">默认使用你浏览器的时区，也可填写其他 IANA 时区名称。</p></div>
+              </div>
+              <p class="hint">此页定时签到可与站内手动签到、宿主签到分别使用；需要 Magpie 插件进程保持运行，但请勿同时启用宿主另一套自动签到计划。错过时间不补跑，同一天自动尝试一次，失败不自动重试。夏令时跳过的分钟不执行。</p>
+            </section>
+          </div>
+        </details>
       </fieldset></div>
       <footer class="dialog-footer"><div class="dialog-footer-note"><p class="hint">保存不会发送登录或签到请求。密钥不会回传浏览器。</p><p id="editor-dirty-state" class="hint" role="status"></p></div><div class="dialog-footer-actions"><button id="editor-recheck" class="secondary" type="button" hidden>重新读取账号列表</button><button id="editor-ack" class="secondary" type="button" hidden>已核对结果，继续操作</button><button id="account-save" class="primary" type="submit">保存账号</button></div></footer>
     </form>

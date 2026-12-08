@@ -99,8 +99,44 @@ export function normalizeCheckinProtocol(value) {
   return value === 'checkin' || value === 'sign_in' ? value : 'auto';
 }
 
+/** Sub2API templates are independent of NewAPI's compatibility protocols. */
+export function normalizeSub2apiTemplate(value) {
+  return value === 'custom' || value === 'redeem' ? value : 'panel';
+}
+
+export const SUB2API_BALANCE_PATHS = ['/api/v1/user/profile', '/api/v1/auth/me', '/api/v1/users/profile'];
+export function normalizeSub2apiBalancePath(value) {
+  return SUB2API_BALANCE_PATHS.includes(value) ? value : 'auto';
+}
+
+export function sub2apiTemplateHint(value) {
+  const hints = {
+    panel: 'Panel · /api/v1/user/checkin（如 Xingchi）',
+    custom: 'Custom · /api/checkin（如 ChatflowsAI / OmniAI）',
+    redeem: 'Redeem · /api/v1/redeem/checkin（如 Apifuli / Apikey Casa）',
+  };
+  return hints[normalizeSub2apiTemplate(value)];
+}
+
+/** Changing site families must never reuse another family's login material. */
+export function switchAccountSiteType(values = {}, siteType = 'newapi') {
+  const next = siteType === 'sub2api' || siteType === 'agentrouter' ? siteType : 'newapi';
+  if (values.siteType === next) return { ...values };
+  const sub2api = next === 'sub2api';
+  const template = normalizeSub2apiTemplate(values.sub2apiTemplate);
+  return {
+    ...values, siteType: next, userId: '', username: '', checkinProtocol: 'auto',
+    authMode: sub2api ? 'token' : 'cookie', accessToken: '', refreshToken: '', cookie: '', password: '',
+    clearAccessToken: Boolean(values.id), clearRefreshToken: Boolean(values.id), clearCookie: Boolean(values.id), clearPassword: Boolean(values.id),
+    sub2apiTemplate: template, sub2apiLoginUrl: '',
+    quotaPerUnit: sub2api ? 1000000 : 500000,
+    unit: sub2api ? template === 'redeem' ? 'CNY' : 'credits' : 'USD',
+  };
+}
+
 /** The official AnyRouter origin uses its PAT calendar regardless of compatibility choices. */
 export function effectiveCheckinProtocol(siteType, checkinProtocol, siteUrl) {
+  if (siteType === 'sub2api') return 'sub2api';
   if (siteType === 'agentrouter') return 'login';
   const protocol = normalizeCheckinProtocol(checkinProtocol);
   try {
@@ -109,7 +145,8 @@ export function effectiveCheckinProtocol(siteType, checkinProtocol, siteUrl) {
   return protocol === 'auto' ? 'checkin' : protocol;
 }
 
-export function checkinProtocolHint({ siteType = 'newapi', checkinProtocol = 'auto', siteUrl = '', authMode = 'cookie' } = {}) {
+export function checkinProtocolHint({ siteType = 'newapi', checkinProtocol = 'auto', siteUrl = '', authMode = 'cookie', sub2apiTemplate = 'panel' } = {}) {
+  if (siteType === 'sub2api') return `${sub2apiTemplateHint(sub2apiTemplate)}。使用自己站点的 Web Token 查询余额与签到，不是模型 API key。`;
   if (siteType === 'agentrouter') return '';
   const protocol = normalizeCheckinProtocol(checkinProtocol);
   const effective = effectiveCheckinProtocol(siteType, protocol, siteUrl);
@@ -125,31 +162,55 @@ export function checkinProtocolHint({ siteType = 'newapi', checkinProtocol = 'au
 }
 
 export function accountValues(account = {}) {
+  const sub2api = account.siteType === 'sub2api';
+  const template = normalizeSub2apiTemplate(account.sub2apiTemplate);
   return {
-    id: account.id, ...(account.revision ? { revision: account.revision } : {}), name: account.name ?? '', siteType: account.siteType === 'agentrouter' ? 'agentrouter' : 'newapi',
-    siteUrl: account.siteUrl ?? '', proxyUrl: account.proxyUrl ?? '', userId: account.userId ?? '', username: account.username ?? '',
+    id: account.id, ...(account.revision ? { revision: account.revision } : {}), name: account.name ?? '', siteType: sub2api ? 'sub2api' : account.siteType === 'agentrouter' ? 'agentrouter' : 'newapi',
+    siteUrl: account.siteUrl ?? '', proxyUrl: account.proxyUrl ?? '', userId: sub2api ? '' : account.userId ?? '', username: account.username ?? '',
     checkinProtocol: normalizeCheckinProtocol(account.checkinProtocol),
-    authMode: account.authMode ?? 'token', accessToken: '', cookie: '', password: '',
-    quotaPerUnit: account.quotaPerUnit ?? 500000, unit: account.unit ?? 'USD',
+    sub2apiTemplate: template, sub2apiLoginUrl: sub2api ? account.sub2apiLoginUrl ?? '' : '',
+    sub2apiBalancePath: normalizeSub2apiBalancePath(account.sub2apiBalancePath),
+    authMode: sub2api ? 'token' : account.authMode ?? 'token', accessToken: '', refreshToken: '', cookie: '', password: '',
+    quotaPerUnit: sub2api ? 1000000 : account.quotaPerUnit ?? 500000, unit: account.unit ?? (sub2api ? template === 'redeem' ? 'CNY' : 'credits' : 'USD'),
     enabled: account.enabled ?? true, checkinEnabled: account.checkinEnabled ?? true,
     scheduleEnabled: account.schedule?.enabled ?? false,
     scheduleTime: account.schedule?.time ?? '09:00',
     scheduleTimeZone: account.schedule?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC',
-    clearAccessToken: false, clearCookie: false, clearPassword: false,
+    clearAccessToken: false, clearRefreshToken: false, clearCookie: false, clearPassword: false,
   };
 }
 
 export function accountPayload(values) {
-  const { clearAccessToken, clearCookie, clearPassword, scheduleEnabled = false, scheduleTime = '09:00', scheduleTimeZone = 'UTC', ...raw } = values;
-  const siteType = raw.siteType === 'agentrouter' ? 'agentrouter' : 'newapi';
+  const { clearAccessToken, clearRefreshToken, clearCookie, clearPassword, scheduleEnabled = false, scheduleTime = '09:00', scheduleTimeZone = 'UTC', ...raw } = values;
+  const siteType = raw.siteType === 'sub2api' || raw.siteType === 'agentrouter' ? raw.siteType : 'newapi';
   const account = { ...raw, siteType, username: String(raw.username ?? '').trim(), proxyUrl: String(raw.proxyUrl ?? '').trim(), quotaPerUnit: Number(raw.quotaPerUnit), schedule: { enabled: scheduleEnabled, time: scheduleTime, timeZone: scheduleTimeZone } };
   if (siteType === 'newapi') account.checkinProtocol = normalizeCheckinProtocol(raw.checkinProtocol);
   else delete account.checkinProtocol;
-  if (!account.password) delete account.password;
+  if (siteType === 'sub2api') {
+    account.sub2apiTemplate = normalizeSub2apiTemplate(raw.sub2apiTemplate);
+    account.sub2apiLoginUrl = String(raw.sub2apiLoginUrl ?? '').trim();
+    account.sub2apiBalancePath = normalizeSub2apiBalancePath(raw.sub2apiBalancePath);
+    account.authMode = 'token';
+    account.userId = '';
+    account.quotaPerUnit = 1000000;
+    account.unit = String(raw.unit ?? '').trim() || (account.sub2apiTemplate === 'redeem' ? 'CNY' : 'credits');
+    delete account.cookie;
+    delete account.password;
+  } else {
+    delete account.sub2apiTemplate;
+    delete account.sub2apiLoginUrl;
+    delete account.sub2apiBalancePath;
+    delete account.refreshToken;
+    if (!account.password) delete account.password;
+  }
   const clearSecrets = [];
   if (clearAccessToken && !account.accessToken) { clearSecrets.push('accessToken'); account.accessToken = ''; }
-  if (clearCookie && !account.cookie) { clearSecrets.push('cookie'); account.cookie = ''; }
-  if (clearPassword && !account.password) { clearSecrets.push('password'); account.password = ''; }
+  if (siteType === 'sub2api') {
+    if (clearRefreshToken && !account.refreshToken) { clearSecrets.push('refreshToken'); account.refreshToken = ''; }
+  } else {
+    if (clearCookie && !account.cookie) { clearSecrets.push('cookie'); account.cookie = ''; }
+    if (clearPassword && !account.password) { clearSecrets.push('password'); account.password = ''; }
+  }
   if (!account.id) delete account.id;
   return { account, clearSecrets };
 }
@@ -158,13 +219,14 @@ export function accountSummary(account) {
   const snapshot = account.snapshot;
   const unit = account.unit ?? '';
   const amount = (value, signed = false) => value === null || value === undefined ? '—' : `${formatAmount(value, signed)} ${unit}`.trim();
+  const unknown = (value, format) => value == null ? (account.siteType === 'sub2api' && snapshot ? '未知' : '—') : format(value);
   const labels = { success: '已签到', checked: '已签到', already: '今日已签到',
     already_checked: '今日已签到', disabled: '未启用签到', verification_required: '需要验证',
     requires_verification: '需要验证', error: '签到失败', failed: '签到失败', unknown: '尚未签到' };
   return {
-    remaining: amount(snapshot?.remaining), used: amount(snapshot?.used),
-    deltaBalance: amount(snapshot?.deltaBalance, true), deltaUsed: amount(snapshot?.deltaUsed, true),
-    deltaRequests: snapshot?.deltaRequests == null ? '—' : String(snapshot.deltaRequests),
+    remaining: amount(snapshot?.remaining), used: unknown(snapshot?.used, amount),
+    deltaBalance: amount(snapshot?.deltaBalance, true), deltaUsed: unknown(snapshot?.deltaUsed, v => amount(v, true)),
+    deltaRequests: unknown(snapshot?.deltaRequests, String),
     state: !account.enabled ? '已停用' : account.status?.stale ? (snapshot ? '缓存读数' : '查询失败') : snapshot ? '已更新' : '尚未查询',
     error: account.status?.error ?? '',
     checkin: account.checkin?.state === 'unknown' && account.checkin.lastAttemptAt ? '结果未确认' : labels[account.checkin?.state] ?? account.checkin?.state ?? '尚未签到',
@@ -190,17 +252,23 @@ export function normalizedAccountDraft(values = {}, secrets = {}) {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : null;
   };
+  const sub2api = values.siteType === 'sub2api';
   return {
     id: text(values.id),
     name: text(values.name),
-    siteType: values.siteType === 'agentrouter' ? 'agentrouter' : 'newapi',
+    siteType: sub2api ? 'sub2api' : values.siteType === 'agentrouter' ? 'agentrouter' : 'newapi',
     siteUrl: text(values.siteUrl),
     proxyUrl: text(values.proxyUrl),
-    userId: text(values.userId),
+    userId: sub2api ? '' : text(values.userId),
     username: text(values.username),
-    checkinProtocol: values.siteType === 'agentrouter' ? 'auto' : normalizeCheckinProtocol(values.checkinProtocol),
-    authMode: values.authMode === 'cookie' ? 'cookie' : 'token',
-    quotaPerUnit: number(values.quotaPerUnit),
+    checkinProtocol: sub2api || values.siteType === 'agentrouter' ? 'auto' : normalizeCheckinProtocol(values.checkinProtocol),
+    ...(sub2api ? {
+      sub2apiTemplate: normalizeSub2apiTemplate(values.sub2apiTemplate),
+      sub2apiLoginUrl: text(values.sub2apiLoginUrl),
+      refreshToken: secretIntent(values, 'refreshToken', 'clearRefreshToken', Boolean(secrets.refreshToken)),
+    } : {}),
+    authMode: sub2api ? 'token' : values.authMode === 'cookie' ? 'cookie' : 'token',
+    quotaPerUnit: sub2api ? 1000000 : number(values.quotaPerUnit),
     unit: text(values.unit),
     enabled: Boolean(values.enabled),
     checkinEnabled: Boolean(values.checkinEnabled),
@@ -219,9 +287,21 @@ export function accountFieldErrors(values = {}, secrets = {}) {
   const errors = {};
   if (!text(values.name)) errors.name = '请填写账号名称';
   if (!text(values.siteUrl)) errors.siteUrl = '请填写站点地址';
-  const siteType = values.siteType === 'agentrouter' ? 'agentrouter' : 'newapi';
+  const siteType = values.siteType === 'sub2api' || values.siteType === 'agentrouter' ? values.siteType : 'newapi';
   const userId = text(values.userId);
-  if (siteType === 'newapi') {
+  if (siteType === 'sub2api') {
+    if (!text(values.username)) errors.username = '请填写此站点账号的邮箱或登录名，用于区分不同账号';
+    if (!text(values.accessToken) && !secrets.accessToken && !(values.id && values.clearAccessToken)) {
+      errors.accessToken = '请填写自己站点 localStorage 中的 auth_token（Web Token），不是模型 API key';
+    }
+    if (text(values.sub2apiTemplate) && !['panel', 'custom', 'redeem'].includes(values.sub2apiTemplate)) errors.sub2apiTemplate = '请选择有效的 Sub2API 签到模板';
+    if (text(values.sub2apiLoginUrl)) {
+      try {
+        const url = new URL(text(values.sub2apiLoginUrl));
+        if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error();
+      } catch { errors.sub2apiLoginUrl = '请填写不含凭据的 HTTP(S) 网站登录地址，或留空'; }
+    }
+  } else if (siteType === 'newapi') {
     if (!/^[1-9]\d*$/.test(userId)) errors.userId = '请填写正整数用户 ID';
   } else {
     if (userId && !/^[1-9]\d*$/.test(userId)) errors.userId = '用户 ID 必须为正整数，或留空由登录结果确定';
@@ -286,7 +366,7 @@ export async function requestAccountAction(fetcher, action, payload) {
     return { ok: false, unknown: false, error: data.error || '账号操作未完成', fields };
   }
   if (confirmed && action === 'save') {
-    for (const name of ['accessToken', 'cookie', 'password']) {
+    for (const name of ['accessToken', 'refreshToken', 'cookie', 'password']) {
       const replaced = typeof payload?.account?.[name] === 'string' && payload.account[name].length > 0;
       const cleared = !replaced && payload?.clearSecrets?.includes(name);
       if ((replaced || cleared) && (data.secretChanges?.[name] !== (replaced ? 'replaced' : 'cleared') || data.account?.secrets?.[name] !== replaced)) confirmed = false;
@@ -305,11 +385,11 @@ export async function initializeAccounts() {
   const get = (id) => document.getElementById(id);
   const editor = get('account-editor');
   const history = get('account-history');
-  const controls = { name: 'account-name', siteType: 'site-type', siteUrl: 'site-url', proxyUrl: 'account-proxy', userId: 'user-id', username: 'agent-username', checkinProtocol: 'checkin-protocol', authMode: 'auth-mode', accessToken: 'access-token', cookie: 'account-cookie', password: 'agent-password', quotaPerUnit: 'quota-per-unit', unit: 'unit', enabled: 'account-enabled', checkinEnabled: 'checkin-enabled', scheduleEnabled: 'schedule-enabled', scheduleTime: 'schedule-time', scheduleTimeZone: 'schedule-timezone', clearAccessToken: 'clear-token', clearCookie: 'clear-cookie', clearPassword: 'clear-password' };
-  const checks = new Set(['enabled', 'checkinEnabled', 'scheduleEnabled', 'clearAccessToken', 'clearCookie', 'clearPassword']);
+  const controls = { name: 'account-name', siteType: 'site-type', siteUrl: 'site-url', proxyUrl: 'account-proxy', userId: 'user-id', username: 'agent-username', checkinProtocol: 'checkin-protocol', sub2apiTemplate: 'sub2api-template', sub2apiLoginUrl: 'sub2api-login-url', sub2apiBalancePath: 'sub2api-balance-path', authMode: 'auth-mode', accessToken: 'access-token', refreshToken: 'refresh-token', cookie: 'account-cookie', password: 'agent-password', quotaPerUnit: 'quota-per-unit', unit: 'unit', enabled: 'account-enabled', checkinEnabled: 'checkin-enabled', scheduleEnabled: 'schedule-enabled', scheduleTime: 'schedule-time', scheduleTimeZone: 'schedule-timezone', clearAccessToken: 'clear-token', clearRefreshToken: 'clear-refresh-token', clearCookie: 'clear-cookie', clearPassword: 'clear-password' };
+  const checks = new Set(['enabled', 'checkinEnabled', 'scheduleEnabled', 'clearAccessToken', 'clearRefreshToken', 'clearCookie', 'clearPassword']);
   const fieldIds = { name: 'account-name', siteUrl: 'site-url', proxyUrl: 'account-proxy', userId: 'user-id', username: 'agent-username',
-    checkinProtocol: 'checkin-protocol',
-    authMode: 'auth-mode', accessToken: 'access-token', cookie: 'account-cookie', password: 'agent-password',
+    checkinProtocol: 'checkin-protocol', sub2apiTemplate: 'sub2api-template', sub2apiLoginUrl: 'sub2api-login-url', sub2apiBalancePath: 'sub2api-balance-path',
+    authMode: 'auth-mode', accessToken: 'access-token', refreshToken: 'refresh-token', cookie: 'account-cookie', password: 'agent-password',
     quotaPerUnit: 'quota-per-unit', unit: 'unit',
     'schedule.enabled': 'schedule-enabled', 'schedule.time': 'schedule-time', 'schedule.timeZone': 'schedule-timezone' };
   const actionStatus = { refresh: '正在刷新账号余额…', checkin: '正在签到并刷新余额…',
@@ -327,6 +407,8 @@ export async function initializeAccounts() {
   let lastLoadedAt = 0;
   let loadErrorShown = false;
   let editorBaseline;
+  let editorSiteType = 'newapi';
+  let editorSub2apiTemplate = 'panel';
   let allowUnload = false;
 
   function element(tag, text, className) {
@@ -347,6 +429,13 @@ export async function initializeAccounts() {
     }
     get('account-form').querySelectorAll('.account-field-error').forEach(node => node.remove());
   }
+  // The account-form fields now live inside collapsed <details class="group-collapsible">
+  // sections by default; open every ancestor details before focusing an invalid field so it is
+  // actually visible instead of focused while hidden.
+  function revealFieldGroup(field) {
+    let node = field?.closest('details');
+    while (node) { node.open = true; node = node.parentElement?.closest('details') ?? null; }
+  }
   function markFieldErrors(fields = {}) {
     clearFieldErrors();
     let first;
@@ -354,6 +443,7 @@ export async function initializeAccounts() {
       const node = get(fieldIds[key]);
       if (!node) continue;
       first ||= node;
+      revealFieldGroup(node);
       const note = element('p', typeof message === 'string' ? message : '请填写有效的值', 'account-field-error');
       note.id = `${node.id}-error`;
       node.insertAdjacentElement('afterend', note);
@@ -464,17 +554,57 @@ export async function initializeAccounts() {
     });
   }
   function credentialFields() {
-    const agentRouter = get('site-type').value === 'agentrouter';
+    const siteType = get('site-type').value;
+    const agentRouter = siteType === 'agentrouter';
+    const sub2api = siteType === 'sub2api';
+    if (sub2api) { get('auth-mode').value = 'token'; get('user-id').value = ''; get('quota-per-unit').value = '1000000'; }
     get('agentrouter-fields').hidden = !agentRouter;
-    get('checkin-protocol-field').hidden = agentRouter;
-    get('user-id').required = !agentRouter;
-    get('token-field').hidden = get('auth-mode').value !== 'token' && !editing?.secrets?.accessToken;
-    get('cookie-field').hidden = get('auth-mode').value !== 'cookie' && !editing?.secrets?.cookie;
+    get('username-field').hidden = !agentRouter && !sub2api;
+    get('username-label').textContent = sub2api ? 'Sub2API 账号邮箱 / 登录名' : 'AgentRouter 登录用户名';
+    get('agent-username').required = agentRouter || sub2api;
+    get('agent-username').placeholder = sub2api ? '稳定账号标识，用于区分同站点不同账号' : '用于站点登录签到';
+    get('sub2api-fields').hidden = !sub2api;
+    get('checkin-protocol-field').hidden = siteType !== 'newapi';
+    get('user-id-field').hidden = sub2api;
+    get('auth-mode-field').hidden = sub2api;
+    get('quota-per-unit-field').hidden = sub2api;
+    get('user-id').required = siteType === 'newapi';
+    get('token-field').hidden = !sub2api && get('auth-mode').value !== 'token' && !editing?.secrets?.accessToken;
+    get('token-label').textContent = sub2api ? 'Web Token（auth_token）' : '系统访问令牌';
+    get('access-token').placeholder = sub2api ? '自己站点 localStorage 中的 auth_token，不是模型 API key' : '不是 sk- 开头的模型调用 key';
+    get('sub2api-token-hint').hidden = !sub2api;
+    get('refresh-token-field').hidden = !sub2api;
+    get('cookie-field').hidden = sub2api || (get('auth-mode').value !== 'cookie' && !editing?.secrets?.cookie);
+    get('site-url-hint').textContent = sub2api ? '填写你选择的 API 根地址，模板路径会接在此地址后；网站登录页可另填在下方。' : '填写站点根地址或部署基础路径，不是模型 API 的 /v1 地址。';
+    get('sub2api-template-hint').textContent = sub2apiTemplateHint(get('sub2api-template').value);
+    get('account-enabled-label').textContent = sub2api ? '启用账号，参与签到' : '启用账号，参与批量刷新';
     updateCheckinProtocolHint();
+    secretFields();
+  }
+  function changeSiteType() {
+    const values = switchAccountSiteType({ ...fields(), siteType: editorSiteType }, get('site-type').value);
+    for (const [key, id] of Object.entries(controls)) {
+      if (checks.has(key)) get(id).checked = values[key];
+      else get(id).value = values[key];
+    }
+    editorSiteType = values.siteType;
+    editorSub2apiTemplate = values.sub2apiTemplate;
+    clearFieldErrors();
+    credentialFields();
+    updateEditorDirty();
+  }
+  function changeSub2apiTemplate() {
+    const previousUnit = editorSub2apiTemplate === 'redeem' ? 'CNY' : 'credits';
+    editorSub2apiTemplate = normalizeSub2apiTemplate(get('sub2api-template').value);
+    if (!get('unit').value.trim() || get('unit').value === previousUnit) get('unit').value = editorSub2apiTemplate === 'redeem' ? 'CNY' : 'credits';
+    credentialFields();
+    updateEditorDirty();
   }
   function secretFields() {
+    const tokenLabel = get('site-type').value === 'sub2api' ? 'Web Token' : '系统访问令牌';
     for (const [key, inputId, clearId, stateId, label] of [
-      ['accessToken', 'access-token', 'clear-token', 'token-state', '系统访问令牌'],
+      ['accessToken', 'access-token', 'clear-token', 'token-state', tokenLabel],
+      ['refreshToken', 'refresh-token', 'clear-refresh-token', 'refresh-token-state', 'Refresh Token'],
       ['cookie', 'account-cookie', 'clear-cookie', 'cookie-state', 'Cookie'],
       ['password', 'agent-password', 'clear-password', 'agent-password-state', '登录密码'],
     ]) {
@@ -492,6 +622,8 @@ export async function initializeAccounts() {
     editing = account;
     get('editor-reconciliation').hidden = true;
     const values = accountValues(account);
+    editorSiteType = values.siteType;
+    editorSub2apiTemplate = values.sub2apiTemplate;
     for (const [key, id] of Object.entries(controls)) {
       if (checks.has(key)) get(id).checked = values[key];
       else get(id).value = values[key];
@@ -625,7 +757,9 @@ export async function initializeAccounts() {
     }));
     get('account-list').replaceChildren(...accounts.map((account) => {
       const row = element('tr'); const view = accountSummary(account);
-      const identity = element('td'); identity.append(element('strong', account.name), element('div', `${account.siteType === 'agentrouter' ? 'AgentRouter' : 'New API'} · ${account.siteUrl} · ID ${account.userId || (account.siteType === 'agentrouter' ? '登录后确定' : '—')}`, 'detail'), element('span', view.state, `account-state${account.status?.stale ? ' stale' : ''}`));
+      const siteLabel = account.siteType === 'sub2api' ? `Sub2API · ${normalizeSub2apiTemplate(account.sub2apiTemplate)}` : account.siteType === 'agentrouter' ? 'AgentRouter' : 'New API';
+      const accountLabel = account.siteType === 'sub2api' ? account.username : `ID ${account.userId || (account.siteType === 'agentrouter' ? '登录后确定' : '—')}`;
+      const identity = element('td'); identity.append(element('strong', account.name), element('div', `${siteLabel} · ${account.siteUrl} · ${accountLabel}`, 'detail'), element('span', view.state, `account-state${account.status?.stale ? ' stale' : ''}`));
       if (view.proxy) identity.append(element('div', view.proxy, 'detail'));
       if (view.error) identity.append(element('div', view.error, 'detail'));
       if (data.binding?.selected === account.id) identity.append(element('span', '已选为当前连接', 'account-state'));
@@ -636,6 +770,7 @@ export async function initializeAccounts() {
       const checkin = element('td'); checkin.append(element('div', view.checkin), element('div', view.schedule, 'detail'), element('div', `奖励 ${view.reward}`, 'detail'), element('div', account.checkin?.message ?? '', 'detail'));
       const actions = element('td'); const bar = element('div', undefined, 'row-actions');
       for (const [label, action] of [['刷新', 'refresh'], ['签到', 'checkin'], ['记录', 'history'], ['编辑', 'edit'], ['删除', 'remove']]) {
+        if (account.siteType === 'sub2api' && action === 'history') continue;
         const button = element('button', label, `secondary${action === 'remove' ? ' danger' : ''}`); button.type = 'button';
         button.setAttribute('aria-label', `${label} ${account.name}`);
         button.addEventListener('click', () => action === 'edit' ? edit(account) : action === 'history' ? showHistory(account) : perform(action, account.id));
@@ -681,10 +816,11 @@ export async function initializeAccounts() {
           error(note, true);
           const current = fields();
           const found = accounts.find(account => account.id === unknownOutcome.id)
-            || accounts.find(account => account.name === current.name.trim() && account.siteUrl === current.siteUrl.trim() && String(account.userId) === current.userId.trim());
+            || accounts.find(account => account.siteType === current.siteType && account.name === current.name.trim() && account.siteUrl === current.siteUrl.trim()
+              && (current.siteType === 'sub2api' ? account.username === current.username.trim() : String(account.userId) === current.userId.trim()));
           const summary = get('editor-reconciliation'); summary.hidden = false;
           summary.textContent = found
-            ? `本次读到：${found.name} · ${found.siteUrl} · ID ${found.userId} · ${accountSummary(found).schedule}。凭据只显示是否保存，不回显；这次读取不证明原请求已经结束。`
+            ? `本次读到：${found.name} · ${found.siteUrl} · ${found.siteType === 'sub2api' ? found.username : `ID ${found.userId}`} · ${accountSummary(found).schedule}。凭据只显示是否保存，不回显；这次读取不证明原请求已经结束。`
             : '本次列表中未找到匹配账号；原请求仍可能在处理中。请稍后再读，不要直接重复保存。';
         } else get('accounts-status').textContent = note;
       } else if (recovered) {
@@ -725,7 +861,8 @@ export async function initializeAccounts() {
   });
   get('history-close').addEventListener('click', () => history.close());
   get('auth-mode').addEventListener('change', credentialFields);
-  get('site-type').addEventListener('change', credentialFields);
+  get('site-type').addEventListener('change', changeSiteType);
+  get('sub2api-template').addEventListener('change', changeSub2apiTemplate);
   get('site-url').addEventListener('input', updateCheckinProtocolHint);
   get('checkin-protocol').addEventListener('change', updateCheckinProtocolHint);
   get('schedule-enabled').addEventListener('change', scheduleFields);
@@ -753,7 +890,7 @@ export async function initializeAccounts() {
       target.removeAttribute('aria-errormessage');
       get(`${target.id}-error`)?.remove();
     }
-    const clearPair = { 'access-token': 'clear-token', 'account-cookie': 'clear-cookie', 'agent-password': 'clear-password' }[target?.id];
+    const clearPair = { 'access-token': 'clear-token', 'refresh-token': 'clear-refresh-token', 'account-cookie': 'clear-cookie', 'agent-password': 'clear-password' }[target?.id];
     if (clearPair && target.value) get(clearPair).checked = false;
     secretFields();
     updateEditorDirty();
@@ -775,6 +912,7 @@ export async function initializeAccounts() {
     editing = undefined;
     editorBaseline = undefined;
     get('access-token').value = '';
+    get('refresh-token').value = '';
     get('account-cookie').value = '';
     get('agent-password').value = '';
     clearFieldErrors();

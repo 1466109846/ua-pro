@@ -1,6 +1,9 @@
 import { gunzipSync } from 'node:zlib';
 import { proxyAwareFetch } from './proxy-fetch.mjs';
 import { normalizeSchedule, ScheduleValidationError } from './schedule.mjs';
+import { AccountValidationError } from './account-errors.mjs';
+
+export { AccountValidationError } from './account-errors.mjs';
 
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/u;
 const RESPONSE_LIMIT = 1024 * 1024;
@@ -163,15 +166,6 @@ function signInReward(message, account) {
   const scaled = Number(match[1]) * account.quotaPerUnit;
   const quota = Math.round(scaled);
   return Number.isSafeInteger(quota) && quota > 0 && Math.abs(scaled - quota) <= Number.EPSILON * scaled ? quota : null;
-}
-
-export class AccountValidationError extends Error {
-  constructor(message = '账号配置无效。', status = 400, fields = {}) {
-    super(message);
-    this.name = 'AccountValidationError';
-    this.status = status;
-    this.fields = fields;
-  }
 }
 
 const ERRORS = Object.freeze({

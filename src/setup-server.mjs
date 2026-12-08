@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createConnectionDiagnostics } from './diagnostics.mjs';
 import { CLIENT_PRESETS, DEFAULT_METADATA_TEMPLATES, VARIABLE_DEFINITIONS, redactProfile } from './profile.mjs';
-import { AccountValidationError } from './newapi.mjs';
+import { AccountValidationError } from './account-errors.mjs';
 
 const application = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const MAX_BODY_BYTES = 256 * 1024;
@@ -423,7 +423,8 @@ export async function startSetupServer({
             const clearSecrets = data.clearSecrets ?? [];
             const account = await accountManager.save(raw, clearSecrets);
             const secretChanges = {};
-            for (const secret of ['password', 'accessToken', 'cookie']) {
+            const secretNames = account.siteType === 'sub2api' ? ['accessToken', 'refreshToken'] : ['password', 'accessToken', 'cookie'];
+            for (const secret of secretNames) {
               let value = typeof raw[secret] === 'string' ? raw[secret] : '';
               if (secret !== 'password') value = value.trim();
               if (secret === 'cookie') value = value.replace(/^cookie:\s*/iu, '');

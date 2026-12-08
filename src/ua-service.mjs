@@ -4,7 +4,7 @@ import { validateTemplate } from './ua-transform.mjs'
 import { lookupUAModels, readModelCatalog, modelQueryScope } from './ua-runtime.mjs'
 import { createUAModelCatalog } from './ua-model-catalog.mjs'
 import { matchesAccountSite, siteRoot } from '../lib/ua-protocol.mjs'
-import { normalizeAccountConfig } from './newapi.mjs'
+import { normalizeAccountConfig } from './account-config.mjs'
 import { createKeyUsage } from './key-usage.mjs'
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -83,7 +83,7 @@ export function createUAService({ store, legacyStore, accountManager, readAuth, 
       if (action === 'connection-accounts/save') {
         if (!accountManager) throw failure('站点账号管理尚未初始化', 409)
         const raw = data.account
-        const allowed = ['name', 'siteType', 'checkinProtocol', 'proxyUrl', 'siteUrl', 'userId', 'username', 'password', 'authMode', 'accessToken', 'cookie', 'quotaPerUnit', 'unit', 'enabled', 'checkinEnabled', 'schedule']
+        const allowed = ['name', 'siteType', 'checkinProtocol', 'sub2apiTemplate', 'sub2apiBalancePath', 'sub2apiLoginUrl', 'refreshToken', 'proxyUrl', 'siteUrl', 'userId', 'username', 'password', 'authMode', 'accessToken', 'cookie', 'quotaPerUnit', 'unit', 'enabled', 'checkinEnabled', 'schedule']
         if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(key => !allowed.includes(key))) throw failure('此入口只创建站点账号，请使用账号管理页编辑已有账号')
         if (data.clearSecrets !== undefined && (!Array.isArray(data.clearSecrets) || data.clearSecrets.length)) throw failure('新账号不使用凭据清除标记')
         const root = siteRoot(data.baseURL)
@@ -93,6 +93,8 @@ export function createUAService({ store, legacyStore, accountManager, readAuth, 
         if (config.siteType === 'newapi') {
           if (config.authMode === 'cookie' && !config.cookie) fields.cookie = '请填写此站点账号的登录 Cookie'
           if (config.authMode === 'token' && !config.accessToken) fields.accessToken = '请填写此站点账号的系统访问令牌，不是模型 API key'
+        } else if (config.siteType === 'sub2api') {
+          if (!config.accessToken) fields.accessToken = '请填写此站点账号的 Sub2API Web Token，不是模型 API key'
         } else {
           if (!config.username) fields.username = '请填写 AgentRouter 登录用户名'
           if (!config.password) fields.password = '请填写 AgentRouter 登录密码'
